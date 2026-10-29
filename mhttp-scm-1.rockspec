@@ -38,7 +38,7 @@ external_dependencies = {
 build = {
   type = 'builtin',
   modules = {
-    ['mhttp.sys'] = 'mhttp/sys.c',
+    ['mhttp.sys'] = { sources = { 'mhttp/sys.c', 'mhttp/poller.c' } },
     ['mhttp.tls.libtls_core'] = {
       sources = { 'mhttp/tls/libtls_core.c' },
       libraries = { 'tls' },

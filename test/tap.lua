@@ -3,6 +3,12 @@
 -- A small TAP producer. The plan comes last, so a test need not count
 -- its checks first.
 
+-- MHTTP_CPATH names a directory of C modules built outside luarocks,
+-- such as the meson build directory. Tests require tap first.
+if os.getenv("MHTTP_CPATH") then
+	package.cpath = os.getenv("MHTTP_CPATH") .. "/?.so;" .. package.cpath
+end
+
 local tap = { n = 0, failed = 0 }
 
 local function emit(s)

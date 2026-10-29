@@ -192,9 +192,12 @@ static const luaL_Reg funcs[] = {
 	{NULL, NULL},
 };
 
+void	mhttp_poller_open(lua_State *);
+
 int
 luaopen_mhttp_sys(lua_State *L)
 {
 	luaL_newlib(L, funcs);
+	mhttp_poller_open(L);
 	return 1;
 }

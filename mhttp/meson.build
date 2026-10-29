@@ -1,4 +1,4 @@
-shared_module('sys', 'sys.c',
+shared_module('sys', 'sys.c', 'poller.c',
               name_prefix : '',
               dependencies : [lua_dep],
               install : true,

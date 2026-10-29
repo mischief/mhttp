@@ -35,6 +35,13 @@ foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', '
        env : ['MHTTP_CPATH=' + meson.project_build_root()])
 endforeach
 
+# The loop tests again on poll(2), where kqueue or epoll is the default.
+foreach t : ['poll', 'pool', 'proxy', 'http', 'mhttpx']
+  test(t + '-poll', lua, args : [files('test' / t + '.lua')],
+       protocol : 'tap', workdir : src, timeout : 120,
+       env : ['MHTTP_CPATH=' + meson.project_build_root(), 'MHTTP_POLLER=poll'])
+endforeach
+
 # meson test --benchmark -v
 benchmark('parse', lua, args : [files('bench/parse.lua')],
           workdir : src, timeout : 300)

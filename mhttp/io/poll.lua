@@ -3,18 +3,21 @@
 --[[- A small scheduler over poll(2), for many connections in one process.
 
 Each task is a coroutine. A stream wait parks the task, and the loop
-polls the fds of all parked tasks at once. It needs luaposix, and uses
-the poll of `mhttp.sys` when present, which makes no Lua tables.
+waits for the fds of all parked tasks at once. It needs luaposix. With
+`mhttp.sys` it uses kqueue or epoll, else poll(2).
 
 	local loop = require("mhttp.io.poll").new()
 	local l = assert(loop:listen("127.0.0.1", 8080))
 	loop:serve(l, server)
 	loop:run()
 
-The poll set changes only when a task parks or wakes. A pass gives
-the whole set to poll(2), so a pass costs time in proportion to the
-number of parked tasks, but in C. That is fine for some thousands of
-connections. Use `mhttp.io.event` for more.
+With kqueue or epoll, a pass costs time in proportion to the ready
+fds. With poll(2), it costs time in proportion to all parked fds, which
+is fine for some thousands of connections.
+
+A kqueue does not go to a child after fork(2). The loop makes its
+kqueue when a task first waits, so make the loop in the process that
+runs it.
 
 A wait outside a task of the loop blocks the process, as in
 `mhttp.io.posix`.
@@ -61,22 +64,178 @@ local TAG = {}
 local Loop = {}
 Loop.__index = Loop
 
+-- The fd waits of parked tasks, on a kqueue or epoll poller. Each
+-- direction of an fd has one armed watch, keyed fd * 4 + want, and the
+-- tasks that wait on it.
+local Q = {}
+
+function Q:watch(co, p)
+	local w = p.mask == "r" and 1 or 2
+	local key = p.fd * 4 + w
+	p.key = key
+	if self.waiters[key] == nil then
+		self.waiters[key] = co
+		if not self.kq then
+			self.kq = assert(self.make_poller())
+		end
+		self.kq:arm(p.fd, w)
+	else
+		local l = self.extra[key] or {}
+		self.extra[key] = l
+		l[#l + 1] = co
+	end
+end
+
+-- Ends the wait of a task that woke for another reason.
+function Q:unwatch(co, p)
+	local key = p.key
+	p.key = nil
+	local l = self.extra[key]
+	if self.waiters[key] == co then
+		if l and #l > 0 then
+			self.waiters[key] = table.remove(l)
+		else
+			self.waiters[key] = nil
+			self.kq:disarm(p.fd, p.mask == "r" and 1 or 2)
+		end
+	elseif l then
+		for i, c in ipairs(l) do
+			if c == co then
+				table.remove(l, i)
+				break
+			end
+		end
+	end
+	if l and #l == 0 then
+		self.extra[key] = nil
+	end
+end
+
+-- Moves the tasks of key to woken, from index k + 1. Returns the new k.
+function Q:take(key, woken, k)
+	local co = self.waiters[key]
+	if not co then
+		return k
+	end
+	self.waiters[key] = nil
+	self.parked[co].key = nil
+	k = k + 1
+	woken[k] = co
+	for _, c in ipairs(self.extra[key] or {}) do
+		self.parked[c].key = nil
+		k = k + 1
+		woken[k] = c
+	end
+	self.extra[key] = nil
+	return k
+end
+
+function Q:gather(ms)
+	if not self.kq then
+		self.kq = assert(self.make_poller())
+	end
+	local out, woken = self.pready, self.pwoken
+	local r, err, en = self.kq:wait(ms, out)
+	if r == nil then
+		return nil, err, en
+	end
+	local k = 0
+	for i = 1, r do
+		k = self:take(out[2 * i - 1] * 4 + out[2 * i], woken, k)
+	end
+	for i = 1, k do
+		self:ready_task(woken[i], true)
+		woken[i] = nil
+	end
+	return true
+end
+
+function Q:closing(fd)
+	local woken, k = {}, 0
+	k = self:take(fd * 4 + 1, woken, k)
+	k = self:take(fd * 4 + 2, woken, k)
+	if self.kq then
+		self.kq:forget(fd)
+	end
+	for i = 1, k do
+		self:ready_task(woken[i], nil, "closed")
+	end
+end
+
+-- The fd waits of parked tasks, in a poll(2) set: entry i has fd
+-- pfds[2i-1], want pfds[2i], and the task ptasks[i]. A parked task knows
+-- its entry as p.slot.
+local P = {}
+
+function P:watch(co, p)
+	local n = self.pn + 1
+	self.pn = n
+	self.pfds[2 * n - 1], self.pfds[2 * n] = p.fd, p.mask == "r" and 1 or 2
+	self.ptasks[n] = co
+	p.slot = n
+end
+
+-- Removes an entry. The last entry takes its place.
+function P:unwatch(_, p)
+	local i, n, fds, tasks = p.slot, self.pn, self.pfds, self.ptasks
+	p.slot = nil
+	if i ~= n then
+		fds[2 * i - 1], fds[2 * i] = fds[2 * n - 1], fds[2 * n]
+		tasks[i] = tasks[n]
+		self.parked[tasks[i]].slot = i
+	end
+	fds[2 * n - 1], fds[2 * n], tasks[n] = nil, nil, nil
+	self.pn = n - 1
+end
+
+function P:gather(ms)
+	local ready, woken = self.pready, self.pwoken
+	local r, err, en = sys_poll(self.pfds, self.pn, ms, ready)
+	if r == nil then
+		return nil, err, en
+	end
+	-- A wake moves entries in the set, so find the tasks first.
+	for i = 1, r do
+		woken[i] = self.ptasks[ready[i]]
+	end
+	for i = 1, r do
+		self:ready_task(woken[i], true)
+		woken[i] = nil
+	end
+	return true
+end
+
+function P:closing(fd)
+	for co, p in pairs(self.parked) do
+		if p.fd == fd then
+			self:ready_task(co, nil, "closed")
+		end
+	end
+end
+
 --- Makes a loop.
 -- @tparam[opt] table opts `on_error(err, task)` for a task that fails
 -- (default: write the traceback to stderr); `max_run`, seconds a task
 -- may run without a yield before it fails, so that one stuck task does
--- not stop the others (none)
+-- not stop the others (none); `poller`, false to use poll(2) even where
+-- kqueue or epoll is present. MHTTP_POLLER=poll in the environment does
+-- the same for every loop, for tests.
 -- @treturn Loop
 function M.new(opts)
 	opts = opts or {}
+	local make_poller = sok and sys.poller
+	if opts.poller == false or os.getenv("MHTTP_POLLER") == "poll" then
+		make_poller = nil
+	end
 	local loop = setmetatable({
 		ready = {},
 		parked = {},
-		-- The poll set: entry i has fd pfds[2i-1], want pfds[2i], and the
-		-- task ptasks[i]. A parked task knows its entry as p.slot.
 		pfds = {},
 		ptasks = {},
 		pn = 0,
+		waiters = {},
+		extra = {},
+		make_poller = make_poller,
 		pready = {},
 		pwoken = {},
 		-- No deadline of a parked task is earlier.
@@ -87,6 +246,10 @@ function M.new(opts)
 			io.stderr:write("mhttp.io.poll: ", tostring(err), "\n")
 		end,
 	}, Loop)
+	for k, f in pairs(make_poller and Q or P) do
+		loop[k] = f
+	end
+	loop.backend = make_poller and "native" or "poll"
 	loop.opts = {
 		wait = function(s, mask, deadline)
 			return loop:wait(s, mask, deadline)
@@ -98,32 +261,11 @@ function M.new(opts)
 	return loop
 end
 
--- Adds a parked task to the poll set.
-function Loop:add_slot(co, p)
-	local n = self.pn + 1
-	self.pn = n
-	self.pfds[2 * n - 1], self.pfds[2 * n] = p.fd, p.mask == "r" and 1 or 2
-	self.ptasks[n] = co
-	p.slot = n
-end
-
--- Removes an entry from the poll set. The last entry takes its place.
-function Loop:del_slot(i)
-	local n, fds, tasks = self.pn, self.pfds, self.ptasks
-	if i ~= n then
-		fds[2 * i - 1], fds[2 * i] = fds[2 * n - 1], fds[2 * n]
-		tasks[i] = tasks[n]
-		self.parked[tasks[i]].slot = i
-	end
-	fds[2 * n - 1], fds[2 * n], tasks[n] = nil, nil, nil
-	self.pn = n - 1
-end
-
 -- Makes a parked task ready. Its wait returns the values.
 function Loop:ready_task(co, ...)
 	local p = self.parked[co]
-	if p and p.slot then
-		self:del_slot(p.slot)
+	if p and (p.slot or p.key) then
+		self:unwatch(co, p)
 	end
 	self.parked[co] = nil
 	self.ready[#self.ready + 1] = table.pack(co, ...)
@@ -186,16 +328,6 @@ function Loop:sleep(sec)
 	coroutine.yield(TAG, nil, nil, deadline)
 end
 
--- Wakes the tasks that wait on fd before the fd closes. A new fd can
--- get the same number at once, and a poll on it would be wrong.
-function Loop:closing(fd)
-	for co, p in pairs(self.parked) do
-		if p.fd == fd then
-			self:ready_task(co, nil, "closed")
-		end
-	end
-end
-
 -- The count hook of max_run. It raises an error in a task that has run
 -- too long since its resume.
 local function watchdog(loop)
@@ -231,7 +363,7 @@ function Loop:step(r)
 		local p = { fd = out[3], mask = out[4], deadline = out[5], suspended = out[6] }
 		self.parked[co] = p
 		if p.fd then
-			self:add_slot(co, p)
+			self:watch(co, p)
 		end
 		local nd = self.next_deadline
 		if p.deadline and (not nd or p.deadline < nd) then
@@ -249,18 +381,9 @@ function Loop:poll()
 	elseif deadline then
 		ms = math.max(0, math.ceil((deadline - clock.now()) * 1000))
 	end
-	local ready, woken = self.pready, self.pwoken
-	local r, err, en = sys_poll(self.pfds, self.pn, ms, ready)
-	if r == nil and en ~= errno.EINTR then
+	local ok, err, en = self:gather(ms)
+	if not ok and en ~= errno.EINTR then
 		error("poll: " .. tostring(err))
-	end
-	-- A wake moves entries in the set, so find the tasks first.
-	for i = 1, r or 0 do
-		woken[i] = self.ptasks[ready[i]]
-	end
-	for i = 1, r or 0 do
-		self:ready_task(woken[i], true)
-		woken[i] = nil
 	end
 	if not deadline or clock.now() < deadline then
 		return
