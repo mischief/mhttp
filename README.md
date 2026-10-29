@@ -98,7 +98,9 @@ meson test -C build --benchmark -v
 or `luarocks make` and `luarocks test`. `bench/rps.lua` takes a mode:
 `fork` (a process per connection), `event` (one event loop), `poll`
 (one `mhttp.io.poll` loop) or
-`reuseport` (several event loops on one port). `fuzz/parse.lua` is an lfuzz
+`reuseport` (several event loops on one port). `bench/tunnel.lua` gives
+the CPU of an mhttpx worker for many idle and a few busy tunnels, on
+Linux. `fuzz/parse.lua` is an lfuzz
 target. `test/event.lua` and the event benchmarks need the `event`
 library; set `MHTTP_EVENT_LUA` to its lua directory when it is not at
 `../event/lua`.

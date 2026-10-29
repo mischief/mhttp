@@ -33,11 +33,14 @@ tap.is(reg:counter("app_hits_total", "again", { "page" }), c, "the same name giv
 tap.ok(not pcall(reg.gauge, reg, "app_hits_total", "x", { "page" }), "another type is an error")
 tap.ok(not pcall(reg.counter, reg, "bad-name", "x"), "a bad name is an error")
 tap.ok(not pcall(c.inc, c, { page = "/" }, -1), "a counter cannot go down")
+local add = c:adder({ page = "/" })
+add(2)
+tap.ok(not pcall(add, -1), "an adder of a counter cannot go down")
 
 local want = [[
 # HELP app_hits_total pages served
 # TYPE app_hits_total counter
-app_hits_total{page="/"} 3
+app_hits_total{page="/"} 5
 app_hits_total{page="a\"b\\c\nd"} 1
 # HELP app_queue jobs waiting
 # TYPE app_queue gauge

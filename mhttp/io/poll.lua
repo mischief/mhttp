@@ -3,16 +3,18 @@
 --[[- A small scheduler over poll(2), for many connections in one process.
 
 Each task is a coroutine. A stream wait parks the task, and the loop
-polls the fds of all parked tasks at once. It needs only luaposix.
+polls the fds of all parked tasks at once. It needs luaposix, and uses
+the poll of `mhttp.sys` when present, which makes no Lua tables.
 
 	local loop = require("mhttp.io.poll").new()
 	local l = assert(loop:listen("127.0.0.1", 8080))
 	loop:serve(l, server)
 	loop:run()
 
-Each pass of the loop builds the poll set again, so a pass costs time in
-proportion to the number of parked tasks. That is fine for some
-thousands of connections. Use `mhttp.io.event` for more.
+The poll set changes only when a task parks or wakes. A pass gives
+the whole set to poll(2), so a pass costs time in proportion to the
+number of parked tasks, but in C. That is fine for some thousands of
+connections. Use `mhttp.io.event` for more.
 
 A wait outside a task of the loop blocks the process, as in
 `mhttp.io.posix`.
@@ -26,6 +28,32 @@ local ppoll = require("posix.poll")
 local errno = require("posix.errno")
 
 local M = {}
+
+-- poll(fds, n, ms, ready) as in mhttp.sys: fds holds n pairs of fd and
+-- want (1 read, 2 write). Puts the numbers of the ready entries in
+-- ready and returns how many there are.
+local sok, sys = pcall(require, "mhttp.sys")
+local sys_poll = sok and sys.poll or function(fds, n, ms, ready)
+	local set = {}
+	for i = 1, n do
+		local fd = fds[2 * i - 1]
+		set[fd] = set[fd] or { events = {} }
+		set[fd].events[fds[2 * i] == 1 and "IN" or "OUT"] = true
+	end
+	local r, err, en = ppoll.poll(set, ms)
+	if not r then
+		return nil, err, en
+	end
+	local k = 0
+	for i = 1, n do
+		local re = set[fds[2 * i - 1]].revents
+		if re and (re.ERR or re.HUP or re.NVAL or re[fds[2 * i] == 1 and "IN" or "OUT"]) then
+			k = k + 1
+			ready[k] = i
+		end
+	end
+	return k
+end
 
 -- Marks the yields of this module, so that other yields are an error.
 local TAG = {}
@@ -44,6 +72,15 @@ function M.new(opts)
 	local loop = setmetatable({
 		ready = {},
 		parked = {},
+		-- The poll set: entry i has fd pfds[2i-1], want pfds[2i], and the
+		-- task ptasks[i]. A parked task knows its entry as p.slot.
+		pfds = {},
+		ptasks = {},
+		pn = 0,
+		pready = {},
+		pwoken = {},
+		-- No deadline of a parked task is earlier.
+		next_deadline = nil,
 		count = 0,
 		max_run = opts.max_run,
 		on_error = opts.on_error or function(err)
@@ -61,8 +98,33 @@ function M.new(opts)
 	return loop
 end
 
+-- Adds a parked task to the poll set.
+function Loop:add_slot(co, p)
+	local n = self.pn + 1
+	self.pn = n
+	self.pfds[2 * n - 1], self.pfds[2 * n] = p.fd, p.mask == "r" and 1 or 2
+	self.ptasks[n] = co
+	p.slot = n
+end
+
+-- Removes an entry from the poll set. The last entry takes its place.
+function Loop:del_slot(i)
+	local n, fds, tasks = self.pn, self.pfds, self.ptasks
+	if i ~= n then
+		fds[2 * i - 1], fds[2 * i] = fds[2 * n - 1], fds[2 * n]
+		tasks[i] = tasks[n]
+		self.parked[tasks[i]].slot = i
+	end
+	fds[2 * n - 1], fds[2 * n], tasks[n] = nil, nil, nil
+	self.pn = n - 1
+end
+
 -- Makes a parked task ready. Its wait returns the values.
 function Loop:ready_task(co, ...)
+	local p = self.parked[co]
+	if p and p.slot then
+		self:del_slot(p.slot)
+	end
 	self.parked[co] = nil
 	self.ready[#self.ready + 1] = table.pack(co, ...)
 end
@@ -166,46 +228,58 @@ function Loop:step(r)
 		self.count = self.count - 1
 		self.on_error("a task yielded outside mhttp.io.poll; use mhttp.coro", co)
 	else
-		self.parked[co] = { fd = out[3], mask = out[4], deadline = out[5], suspended = out[6] }
+		local p = { fd = out[3], mask = out[4], deadline = out[5], suspended = out[6] }
+		self.parked[co] = p
+		if p.fd then
+			self:add_slot(co, p)
+		end
+		local nd = self.next_deadline
+		if p.deadline and (not nd or p.deadline < nd) then
+			self.next_deadline = p.deadline
+		end
 	end
 end
 
 -- Polls the parked tasks once, at most until the first deadline.
 function Loop:poll()
-	local fds, deadline = {}, nil
-	for _, p in pairs(self.parked) do
-		if p.fd then
-			local f = fds[p.fd]
-			if not f then
-				f = { events = {} }
-				fds[p.fd] = f
-			end
-			f.events[p.mask == "r" and "IN" or "OUT"] = true
-		end
-		deadline = clock.min(deadline, p.deadline)
-	end
+	local deadline = self.next_deadline
 	local ms = -1
 	if #self.ready > 0 then
 		ms = 0
 	elseif deadline then
 		ms = math.max(0, math.ceil((deadline - clock.now()) * 1000))
 	end
-	local n, err, en = ppoll.poll(fds, ms)
-	if n == nil and en ~= errno.EINTR then
+	local ready, woken = self.pready, self.pwoken
+	local r, err, en = sys_poll(self.pfds, self.pn, ms, ready)
+	if r == nil and en ~= errno.EINTR then
 		error("poll: " .. tostring(err))
 	end
-	local now, expired = clock.now(), {}
+	-- A wake moves entries in the set, so find the tasks first.
+	for i = 1, r or 0 do
+		woken[i] = self.ptasks[ready[i]]
+	end
+	for i = 1, r or 0 do
+		self:ready_task(woken[i], true)
+		woken[i] = nil
+	end
+	if not deadline or clock.now() < deadline then
+		return
+	end
+	-- The first deadline passed: wake the tasks whose deadline passed,
+	-- and find the next deadline.
+	local now, expired, nd = clock.now(), {}, nil
 	for co, p in pairs(self.parked) do
-		local re = p.fd and fds[p.fd].revents
-		if re and (re.ERR or re.HUP or re.NVAL or re[p.mask == "r" and "IN" or "OUT"]) then
-			self:ready_task(co, true)
-		elseif p.deadline and now >= p.deadline then
+		local d = p.deadline
+		if d and now >= d then
 			expired[#expired + 1] = { co = co, p = p }
+		elseif d and (not nd or d < nd) then
+			nd = d
 		end
 	end
+	self.next_deadline = nd
 	-- A late poll can pass several deadlines. Keep their order.
-	table.sort(expired, function(a, b)
-		return a.p.deadline < b.p.deadline
+	table.sort(expired, function(x, y)
+		return x.p.deadline < y.p.deadline
 	end)
 	for _, e in ipairs(expired) do
 		if e.p.fd then

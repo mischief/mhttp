@@ -243,21 +243,23 @@ ctx_handshake(lua_State *L)
 	return want(L, c, rv);
 }
 
+/*
+ * Reads at most one TLS record of data, so a fixed buffer is enough and
+ * a read makes no garbage. The Lua state is single-threaded.
+ */
 static int
 ctx_read(lua_State *L)
 {
+	static char buf[16384];
 	struct ctx *c = checkctx(L);
-	lua_Integer max = luaL_optinteger(L, 2, 65536);
-	luaL_Buffer b;
+	lua_Integer max = luaL_optinteger(L, 2, sizeof(buf));
 	ssize_t n;
-	char *p;
 
-	if (max <= 0)
-		max = 65536;
-	p = luaL_buffinitsize(L, &b, (size_t)max);
-	n = tls_read(c->tls, p, (size_t)max);
+	if (max <= 0 || max > (lua_Integer)sizeof(buf))
+		max = sizeof(buf);
+	n = tls_read(c->tls, buf, (size_t)max);
 	if (n > 0) {
-		luaL_pushresultsize(&b, (size_t)n);
+		lua_pushlstring(L, buf, (size_t)n);
 		return 1;
 	}
 	if (n == 0)

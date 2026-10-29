@@ -110,6 +110,19 @@ function Metric:inc(labels, n)
 	s.v = s.v + n
 end
 
+--- Returns `add(n)`, which adds n to the series of labels. It finds the
+-- series once, for a hot path. Not for a metric with a render function.
+function Metric:adder(labels)
+	assert(not self.fn, "adder on a metric with a render function")
+	local s, counter = self:series(labels), self.kind == "counter"
+	return function(n)
+		if counter and n < 0 then
+			error("a counter cannot go down", 2)
+		end
+		s.v = s.v + n
+	end
+end
+
 --- Takes n (1) from a gauge.
 function Metric:dec(labels, n)
 	labels, n = args(labels, n)

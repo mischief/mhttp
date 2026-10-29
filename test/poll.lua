@@ -58,6 +58,50 @@ do
 	unistd.close(w2)
 end
 
+-- Many waits that end in a mixed order: by data, by close and by
+-- timeout. Each wake moves an entry of the poll set; each task must get
+-- the result of its own fd.
+do
+	local loop = mpoll.new()
+	local N, rs, ws, want, got = 60, {}, {}, {}, {}
+	for i = 1, N do
+		local r, w = unistd.pipe()
+		rs[i], ws[i] = loop:stream(r), w
+		want[i] = ({ "data", "closed", "timeout" })[i % 3 + 1]
+		loop:spawn(function()
+			local d, err = rs[i]:read(10, clock.after(want[i] == "timeout" and 0.05 + i / 1000 or 5))
+			got[i] = d and ("data " .. d) or err
+		end)
+	end
+	loop:spawn(function()
+		loop:sleep(0.01)
+		for k = N, 1, -1 do
+			local i = (k * 7) % N + 1
+			if want[i] == "data" then
+				unistd.write(ws[i], tostring(i))
+			elseif want[i] == "closed" then
+				rs[i]:close()
+			end
+			if k % 10 == 0 then
+				loop:sleep(0.001)
+			end
+		end
+	end)
+	loop:run()
+	local bad = 0
+	for i = 1, N do
+		local w = want[i] == "data" and ("data " .. i) or want[i]
+		if got[i] ~= w then
+			bad = bad + 1
+			tap.diag(("task %d: got %s, want %s"):format(i, tostring(got[i]), w))
+		end
+		rs[i]:close()
+		unistd.close(ws[i])
+	end
+	tap.is(bad, 0, "mixed wakes: each task gets the result of its own fd")
+	tap.is(loop.pn, 0, "mixed wakes: the poll set is empty at the end")
+end
+
 -- A task that fails does not stop the others. A raw yield is an error.
 -- Yields of mhttp.coro coroutines in a task reach the loop.
 do

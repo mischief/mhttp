@@ -97,9 +97,7 @@ function M.handler(opts)
 		if not tbytes then
 			return function() end
 		end
-		return function(n)
-			tbytes:inc(l, n)
-		end
+		return tbytes:adder(l)
 	end
 	local cl = opts.client or client.new({
 		connect = opts.connect,

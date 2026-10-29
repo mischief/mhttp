@@ -4,7 +4,8 @@
  * System calls that luaposix lacks, for servers that start as root:
  * setgroups, chroot, and on OpenBSD pledge, unveil and setproctitle.
  * Each returns true, or nil and the error. A call the system lacks
- * returns nil and "unsupported".
+ * returns nil and "unsupported". Also poll and a monotonic clock that
+ * make no Lua tables, for the event loop.
  */
 
 #if defined(__linux__)
@@ -15,8 +16,11 @@
 
 #include <errno.h>
 #include <grp.h>
+#include <limits.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <lua.h>
@@ -114,12 +118,77 @@ l_setproctitle(lua_State *L)
 #endif
 }
 
+/*
+ * poll(fds, n, ms, ready): fds holds n pairs of fd and want, where want
+ * is 1 to read and 2 to write. Puts the numbers of the entries that can
+ * go on or have an error in ready, and returns how many there are. On
+ * an error it returns nil, the error and errno.
+ */
+static int
+l_poll(lua_State *L)
+{
+	static struct pollfd *pfd;
+	static lua_Integer cap;
+	struct pollfd *np;
+	lua_Integer i, k, n;
+	int ms, want;
+
+	luaL_checktype(L, 1, LUA_TTABLE);
+	n = luaL_checkinteger(L, 2);
+	ms = (int)luaL_checkinteger(L, 3);
+	luaL_checktype(L, 4, LUA_TTABLE);
+	luaL_argcheck(L, n >= 0 && n <= INT_MAX / 2, 2, "bad count");
+	if (n > cap) {
+		if ((np = realloc(pfd, n * sizeof(*pfd))) == NULL)
+			return luaL_error(L, "out of memory");
+		pfd = np;
+		cap = n;
+	}
+	for (i = 0; i < n; i++) {
+		lua_rawgeti(L, 1, 2 * i + 1);
+		lua_rawgeti(L, 1, 2 * i + 2);
+		pfd[i].fd = (int)lua_tointeger(L, -2);
+		want = (int)lua_tointeger(L, -1);
+		pfd[i].events = want == 1 ? POLLIN : POLLOUT;
+		pfd[i].revents = 0;
+		lua_pop(L, 2);
+	}
+	if (poll(pfd, (nfds_t)n, ms) == -1) {
+		lua_pushnil(L);
+		lua_pushstring(L, strerror(errno));
+		lua_pushinteger(L, errno);
+		return 3;
+	}
+	for (i = 0, k = 0; i < n; i++) {
+		if (pfd[i].revents &
+		    (pfd[i].events | POLLERR | POLLHUP | POLLNVAL)) {
+			lua_pushinteger(L, i + 1);
+			lua_rawseti(L, 4, ++k);
+		}
+	}
+	lua_pushinteger(L, k);
+	return 1;
+}
+
+/* now(): seconds on the monotonic clock */
+static int
+l_now(lua_State *L)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	lua_pushnumber(L, (lua_Number)ts.tv_sec + ts.tv_nsec / 1e9);
+	return 1;
+}
+
 static const luaL_Reg funcs[] = {
 	{"setgroups", l_setgroups},
 	{"chroot", l_chroot},
 	{"pledge", l_pledge},
 	{"unveil", l_unveil},
 	{"setproctitle", l_setproctitle},
+	{"poll", l_poll},
+	{"now", l_now},
 	{NULL, NULL},
 };
 
