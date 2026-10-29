@@ -1,15 +1,30 @@
 -- SPDX-License-Identifier: ISC
 -- mhttpx worker CPU for many idle and a few busy tunnels over TLS, as
 -- for a Tor bridge. The upstream sends pieces with a pause after each.
--- Linux only: it reads the worker CPU from /proc.
+-- MHTTP_PROFILE=1 prints a profile of the worker.
 -- usage: lua bench/tunnel.lua [idle] [busy] [seconds] [gap ms]
 package.path = "./?.lua;./?/init.lua;" .. package.path
 if os.getenv("MHTTP_CPATH") then
 	package.cpath = os.getenv("MHTTP_CPATH") .. "/?.so;" .. package.cpath
 end
 
+local PROFILE = os.getenv("MHTTP_PROFILE")
+local prof = PROFILE and require("bench.prof")
 local unistd = require("posix.unistd")
 local signal = require("posix.signal")
+-- The C calls get their own rows in the profile. Wrap them before the
+-- modules that keep them in locals load.
+if prof then
+	local sys = require("mhttp.sys")
+	sys.poll = prof.wrap(sys.poll, "C poll")
+	unistd.read = prof.wrap(unistd.read, "C read")
+	unistd.write = prof.wrap(unistd.write, "C write")
+	require("mhttp.tls.libtls_core")
+	local m = debug.getregistry()["mhttp.tls.ctx"].__index
+	for _, k in ipairs({ "read", "write", "handshake" }) do
+		m[k] = prof.wrap(m[k], "C tls_" .. k)
+	end
+end
 local mpoll = require("mhttp.io.poll")
 local server = require("mhttp.server")
 local clock = require("mhttp.clock")
@@ -78,27 +93,42 @@ return {
 }
 ]]):format(port, certs, certs, up_port))
 f:close()
+-- The profiler of the worker reads its commands from this pipe.
+local ctl_r, ctl_w = unistd.pipe()
+local rep_r, rep_w = unistd.pipe()
+local fcntl = require("posix.fcntl")
+fcntl.fcntl(ctl_r, fcntl.F_SETFL, fcntl.O_NONBLOCK)
 local mx_pid = assert(unistd.fork())
 if mx_pid == 0 then
+	if prof then
+		prof.start({ fd = ctl_r, out = rep_w })
+	end
 	daemon.warn = function() end
 	daemon.run(conf)
 	unistd._exit(0)
 end
 
--- User and system ticks of every process under the mhttpx master.
-local function worker_ticks()
+-- CPU seconds of the processes under the mhttpx master: from /proc on
+-- Linux, else from ps, which gives hundredths of a second on OpenBSD.
+local HZ = io.open("/proc/self/stat") and tonumber(io.popen("getconf CLK_TCK"):read("l"))
+local function worker_cpu()
 	local p = io.popen("pgrep -P " .. mx_pid)
 	local total = 0
 	for pid in p:lines() do
-		local fh = io.open("/proc/" .. pid .. "/stat")
-		if fh then
-			local st = fh:read("a"):gsub("^.*%) ", "")
-			fh:close()
-			local fields = {}
-			for w in st:gmatch("%S+") do
-				fields[#fields + 1] = w
+		if HZ then
+			local fh = io.open("/proc/" .. pid .. "/stat")
+			if fh then
+				local fields = {}
+				for w in fh:read("a"):gsub("^.*%) ", ""):gmatch("%S+") do
+					fields[#fields + 1] = w
+				end
+				fh:close()
+				total = total + (tonumber(fields[12]) + tonumber(fields[13])) / HZ
 			end
-			total = total + tonumber(fields[12]) + tonumber(fields[13])
+		else
+			local t = io.popen("ps -o time= -p " .. pid):read("l") or ""
+			local m, sec = t:match("(%d+):([%d.]+)")
+			total = total + (tonumber(m) or 0) * 60 + (tonumber(sec) or 0)
 		end
 	end
 	p:close()
@@ -146,10 +176,15 @@ loop:spawn(function()
 		loop:sleep(0.1)
 	end
 	loop:sleep(1)
-	local hz = tonumber(io.popen("getconf CLK_TCK"):read("l"))
-	local t0, b0, c0 = clock.now(), got, worker_ticks()
+	unistd.write(ctl_w, "s")
+	local t0, b0, c0 = clock.now(), got, worker_cpu()
 	loop:sleep(SECS)
-	local dt, db, dc = clock.now() - t0, got - b0, (worker_ticks() - c0) / hz
+	local dt, db, dc = clock.now() - t0, got - b0, worker_cpu() - c0
+	unistd.write(ctl_w, "e")
+	if prof then
+		local r = loop:stream(rep_r)
+		io.write(r:read(65536, clock.after(10)) or "no profile\n")
+	end
 	print(("idle %d busy %d gap %gms: %.2f MB/s, worker cpu %.1f%%, %.1f ms cpu per MB"):format(
 		IDLE, BUSY, GAP * 1000, db / dt / 1e6, 100 * dc / dt, 1000 * dc / (db / 1e6)))
 	signal.kill(mx_pid, signal.SIGTERM)
