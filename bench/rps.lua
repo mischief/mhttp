@@ -183,8 +183,8 @@ for _, pid in ipairs(spids) do
 end
 
 local total, failed = 0, 0
-for n in table.concat(out):gmatch("(%-?%d+)\n") do
-	n = tonumber(n)
+for s in table.concat(out):gmatch("(%-?%d+)\n") do
+	local n = tonumber(s)
 	if n < 0 then
 		failed = failed + 1
 	else

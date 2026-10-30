@@ -73,7 +73,7 @@ tap.try("status lines", function()
 	tap.ok(err == nil and evs[1].reason == "", "status: empty reason phrase")
 	for _, bad in ipairs({ "HTTP/1.1 20 OK", "HTTP/1.1 200OK", "HTTP/1.1 099 x", "HTTP/2 200 OK",
 		"http/1.1 200 OK", "HTTP/1.1 200 O\0K", "HTTP/1.1  200 OK" }) do
-		_, err = run(bad .. "\r\n\r\n")
+		err = select(2, run(bad .. "\r\n\r\n"))
 		tap.ok(err ~= nil and err.status == nil, "status: refuses " .. ("%q"):format(bad))
 	end
 end)

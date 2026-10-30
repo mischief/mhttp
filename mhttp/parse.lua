@@ -235,8 +235,8 @@ end
 local function content_length(vals, max)
 	local first
 	for _, v in ipairs(vals) do
-		for e in (v .. ","):gmatch("([^,]*),") do
-			e = syntax.trim(e)
+		for raw in (v .. ","):gmatch("([^,]*),") do
+			local e = syntax.trim(raw)
 			if not e:find("^%d+$") then
 				return nil, "bad content-length"
 			end

@@ -73,8 +73,8 @@ end
 -- @treturn {string,...} the trimmed elements
 function M.split_list(s)
 	local out = {}
-	for e in (s .. ","):gmatch("([^,]*),") do
-		e = M.trim(e)
+	for raw in (s .. ","):gmatch("([^,]*),") do
+		local e = M.trim(raw)
 		if e ~= "" then
 			out[#out + 1] = e
 		end

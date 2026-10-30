@@ -55,8 +55,8 @@ local function tag_in(list, tag, weak)
 	if list:find("^%s*%*%s*$") then
 		return true
 	end
-	for t in list:gmatch('[^,%s][^,]*') do
-		t = t:match("^(.-)%s*$")
+	for raw in list:gmatch('[^,%s][^,]*') do
+		local t = raw:match("^(.-)%s*$")
 		if t == tag or (weak and t == "W/" .. tag) then
 			return true
 		end

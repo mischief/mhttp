@@ -147,8 +147,8 @@ end
 -- Parses the header block of the program output.
 local function parse_head(block)
 	local fields, status, reason = {}, nil, nil
-	for line in block:gmatch("([^\n]*)\n") do
-		line = line:gsub("\r$", "")
+	for raw in block:gmatch("([^\n]*)\n") do
+		local line = raw:gsub("\r$", "")
 		local name, value = line:match("^([%w!#$%%&'*+.^_`|~-]+):[ \t]*(.-)[ \t]*$")
 		if not name then
 			return nil, "bad header line from the program"
