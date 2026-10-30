@@ -189,6 +189,69 @@ function Stream:write(buf, deadline)
 	return true
 end
 
+--- Reads into b, a buffer from `mhttp.sys.buffer`, as `read` does.
+function Stream:read_into(b, deadline)
+	local ok, err = self:handshake(deadline)
+	if not ok then
+		return nil, err
+	end
+	while true do
+		if not self.conn then
+			return nil, "closed"
+		end
+		local n, rerr = self.conn:read_into(b)
+		if n then
+			return n
+		end
+		if rerr == "wantread" or rerr == "wantwrite" then
+			local wok, werr = self.raw:wait(rerr == "wantread" and "r" or "w", deadline)
+			if not wok then
+				return nil, werr
+			end
+		else
+			return nil, rerr
+		end
+	end
+end
+
+--- Writes once from byte i of b, and does not wait. After a write that
+-- returns 0, the next write must start with the same bytes.
+-- @return the count, 0 when the fd is not ready, or nil and the error
+function Stream:write_some(b, i)
+	if not (self.ready and self.conn) then
+		return 0
+	end
+	local n, werr = self.conn:write_some(b, i)
+	if n then
+		return n
+	elseif werr == "wantread" or werr == "wantwrite" then
+		return 0, werr
+	end
+	return nil, werr
+end
+
+--- Writes all of b from byte i, and waits as `write` does.
+function Stream:write_buf(b, i, deadline)
+	local ok, err = self:handshake(deadline)
+	if not ok then
+		return nil, err
+	end
+	while i <= #b do
+		local n, werr = self:write_some(b, i)
+		if not n then
+			return nil, werr
+		elseif n > 0 then
+			i = i + n
+		else
+			local wok, waiterr = self.raw:wait(werr == "wantread" and "r" or "w", deadline)
+			if not wok then
+				return nil, waiterr
+			end
+		end
+	end
+	return true
+end
+
 --- Closes TLS and the fd. A second close does nothing.
 function Stream:close()
 	if not self.conn then

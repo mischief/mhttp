@@ -28,7 +28,7 @@ endif
 src = meson.current_source_dir()
 
 foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router',
-            'http', 'event', 'poll', 'tls', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
+            'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
             'rockspec']
   test(t, lua, args : [files('test' / t + '.lua')],
        protocol : 'tap', workdir : src, timeout : 120,
@@ -36,7 +36,7 @@ foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', '
 endforeach
 
 # The loop tests again on poll(2), where kqueue or epoll is the default.
-foreach t : ['poll', 'pool', 'proxy', 'http', 'mhttpx']
+foreach t : ['poll', 'pool', 'proxy', 'buf', 'http', 'mhttpx']
   test(t + '-poll', lua, args : [files('test' / t + '.lua')],
        protocol : 'tap', workdir : src, timeout : 120,
        env : ['MHTTP_CPATH=' + meson.project_build_root(), 'MHTTP_POLLER=poll'])

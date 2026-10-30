@@ -156,6 +156,66 @@ function Stream:write(buf, deadline)
 	return true
 end
 
+if sok then
+	--- Reads into b, a buffer from `mhttp.sys.buffer`. The buffer keeps
+	-- the data until the next read into it.
+	-- @return the count, or nil and the reason, as `read`
+	function Stream:read_into(b, deadline)
+		while true do
+			if not self.fd then
+				return nil, "closed"
+			end
+			local n, err, en = sys.read_into(self.fd, b)
+			if n then
+				if n == 0 then
+					return nil, "eof"
+				end
+				return n
+			elseif wouldblock(en) then
+				local ok, werr = self:wait("r", deadline)
+				if not ok then
+					return nil, werr
+				end
+			elseif en ~= EINTR then
+				return nil, err
+			end
+		end
+	end
+
+	--- Writes once from byte i of b, and does not wait.
+	-- @return the count, 0 when the fd is not ready, or nil and the error
+	function Stream:write_some(b, i)
+		if not self.fd then
+			return nil, "closed"
+		end
+		local n, err, en = sys.write_some(self.fd, b, i)
+		if n then
+			return n
+		elseif wouldblock(en) or en == EINTR then
+			return 0
+		end
+		return nil, err
+	end
+
+	--- Writes all of b from byte i, and waits as `write` does.
+	function Stream:write_buf(b, i, deadline)
+		while i <= #b do
+			local n, err = self:write_some(b, i)
+			if not n then
+				return nil, err
+			elseif n > 0 then
+				i = i + n
+			else
+				local ok, werr = self:wait("w", deadline)
+				if not ok then
+					return nil, werr
+				end
+			end
+		end
+		return true
+	end
+end
+
 --- Ends the write side; the peer reads end of stream.
 function Stream:shutdown()
 	if self.fd then

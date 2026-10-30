@@ -26,6 +26,8 @@
 #include <lua.h>
 #include <lauxlib.h>
 
+#include "buf.h"
+
 static int
 result(lua_State *L, int rv)
 {
@@ -170,6 +172,71 @@ l_poll(lua_State *L)
 	return 1;
 }
 
+/* buffer(cap): a buffer for read_into and write_some */
+static int
+l_buffer(lua_State *L)
+{
+	lua_Integer cap = luaL_checkinteger(L, 1);
+	struct mhttp_buf *b;
+
+	luaL_argcheck(L, cap > 0 && cap <= INT_MAX, 1, "bad size");
+	b = lua_newuserdatauv(L, sizeof(*b) + (size_t)cap, 0);
+	b->cap = (size_t)cap;
+	b->len = 0;
+	luaL_setmetatable(L, MHTTP_BUF);
+	return 1;
+}
+
+/* b:sub([i[, j]]): bytes i to j of the data, as string.sub */
+static int
+buf_sub(lua_State *L)
+{
+	struct mhttp_buf *b = luaL_checkudata(L, 1, MHTTP_BUF);
+	lua_Integer len = (lua_Integer)b->len;
+	lua_Integer i = luaL_optinteger(L, 2, 1);
+	lua_Integer j = luaL_optinteger(L, 3, -1);
+
+	if (i < 0)
+		i = i < -len ? 1 : len + i + 1;
+	else if (i == 0)
+		i = 1;
+	if (j < 0)
+		j = len + j + 1;
+	else if (j > len)
+		j = len;
+	if (i > j)
+		lua_pushliteral(L, "");
+	else
+		lua_pushlstring(L, b->data + i - 1, (size_t)(j - i + 1));
+	return 1;
+}
+
+/* b:set(src[, i]): copies bytes i to the end of src into b */
+static int
+buf_set(lua_State *L)
+{
+	struct mhttp_buf *b = luaL_checkudata(L, 1, MHTTP_BUF);
+	struct mhttp_buf *src = luaL_checkudata(L, 2, MHTTP_BUF);
+	lua_Integer i = luaL_optinteger(L, 3, 1);
+	size_t n;
+
+	luaL_argcheck(L, i >= 1 && (size_t)i <= src->len + 1, 3, "out of range");
+	n = src->len - (size_t)(i - 1);
+	luaL_argcheck(L, n <= b->cap, 2, "too large");
+	memmove(b->data, src->data + i - 1, n);
+	b->len = n;
+	return 0;
+}
+
+static int
+buf_len(lua_State *L)
+{
+	struct mhttp_buf *b = luaL_checkudata(L, 1, MHTTP_BUF);
+
+	lua_pushinteger(L, (lua_Integer)b->len);
+	return 1;
+}
+
 /*
  * The error results of a read or a write: nil, the message and
  * errno. EAGAIN gives "wouldblock" with no strerror call.
@@ -186,6 +253,39 @@ ioerr(lua_State *L)
 		lua_pushstring(L, strerror(e));
 	lua_pushinteger(L, e);
 	return 3;
+}
+
+/* read_into(fd, b): reads into b, and returns the count, 0 at the end */
+static int
+l_read_into(lua_State *L)
+{
+	int fd = (int)luaL_checkinteger(L, 1);
+	struct mhttp_buf *b = luaL_checkudata(L, 2, MHTTP_BUF);
+	ssize_t n;
+
+	b->len = 0;
+	if ((n = read(fd, b->data, b->cap)) == -1)
+		return ioerr(L);
+	b->len = (size_t)n;
+	lua_pushinteger(L, n);
+	return 1;
+}
+
+/* write_some(fd, b[, i]): one write of bytes i to the end of b */
+static int
+l_write_some(lua_State *L)
+{
+	int fd = (int)luaL_checkinteger(L, 1);
+	struct mhttp_buf *b = luaL_checkudata(L, 2, MHTTP_BUF);
+	lua_Integer i = luaL_optinteger(L, 3, 1);
+	ssize_t n;
+
+	luaL_argcheck(L, i >= 1 && (size_t)i <= b->len + 1, 3, "out of range");
+	n = write(fd, b->data + i - 1, b->len - (size_t)(i - 1));
+	if (n == -1)
+		return ioerr(L);
+	lua_pushinteger(L, n);
+	return 1;
 }
 
 /* write(fd, s[, i]): one write of bytes i to the end of s */
@@ -224,6 +324,9 @@ static const luaL_Reg funcs[] = {
 	{"setproctitle", l_setproctitle},
 	{"poll", l_poll},
 	{"now", l_now},
+	{"buffer", l_buffer},
+	{"read_into", l_read_into},
+	{"write_some", l_write_some},
 	{"write", l_write},
 	{NULL, NULL},
 };
@@ -233,6 +336,20 @@ void	mhttp_poller_open(lua_State *);
 int
 luaopen_mhttp_sys(lua_State *L)
 {
+	static const luaL_Reg buf_methods[] = {
+		{"sub", buf_sub},
+		{"len", buf_len},
+		{"set", buf_set},
+		{NULL, NULL},
+	};
+
+	if (luaL_newmetatable(L, MHTTP_BUF)) {
+		luaL_newlib(L, buf_methods);
+		lua_setfield(L, -2, "__index");
+		lua_pushcfunction(L, buf_len);
+		lua_setfield(L, -2, "__len");
+	}
+	lua_pop(L, 1);
 	luaL_newlib(L, funcs);
 	mhttp_poller_open(L);
 	return 1;

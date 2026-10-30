@@ -15,6 +15,8 @@
 #include <lua.h>
 #include <lauxlib.h>
 
+#include "../buf.h"
+
 #define CONFIG "mhttp.tls.config"
 #define CTX "mhttp.tls.ctx"
 
@@ -290,6 +292,46 @@ ctx_write(lua_State *L)
 	return want(L, c, n);
 }
 
+/* read_into(b): reads at most one record into b, and returns the count */
+static int
+ctx_read_into(lua_State *L)
+{
+	struct ctx *c = checkctx(L);
+	struct mhttp_buf *b = luaL_checkudata(L, 2, MHTTP_BUF);
+	ssize_t n;
+
+	b->len = 0;
+	n = tls_read(c->tls, b->data, b->cap);
+	if (n > 0) {
+		b->len = (size_t)n;
+		lua_pushinteger(L, n);
+		return 1;
+	}
+	if (n == 0)
+		return fail(L, "eof");
+	return want(L, c, n);
+}
+
+/* write_some(b[, i]): one write of bytes i to the end of b */
+static int
+ctx_write_some(lua_State *L)
+{
+	struct ctx *c = checkctx(L);
+	struct mhttp_buf *b = luaL_checkudata(L, 2, MHTTP_BUF);
+	lua_Integer i = luaL_optinteger(L, 3, 1);
+	ssize_t n;
+
+	luaL_argcheck(L, i >= 1 && (size_t)i <= b->len + 1, 3, "out of range");
+	n = tls_write(c->tls, b->data + i - 1, b->len - (size_t)(i - 1));
+	if (n > 0) {
+		lua_pushinteger(L, n);
+		return 1;
+	}
+	if (n == 0)
+		return fail(L, "eof");
+	return want(L, c, n);
+}
+
 /*
  * Sends close_notify once without waiting, then frees the context and
  * closes the fd. A second close does nothing.
@@ -369,6 +411,8 @@ static const luaL_Reg ctx_methods[] = {
 	{"handshake", ctx_handshake},
 	{"read", ctx_read},
 	{"write", ctx_write},
+	{"read_into", ctx_read_into},
+	{"write_some", ctx_write_some},
 	{"close", ctx_close},
 	{"info", ctx_info},
 	{"contains_name", ctx_contains_name},
