@@ -14,8 +14,53 @@ request, such as a WebSocket, becomes a tunnel when the upstream answers
 
 local client = require("mhttp.client")
 local clock = require("mhttp.clock")
+local sok, sys = pcall(require, "mhttp.sys")
 
 local M = {}
+
+-- All tunnels share one buffer. A task reads into it and writes it out
+-- with no yield between. When the write must wait, the task moves the
+-- rest to a buffer of its own. It keeps that buffer until a write does
+-- not wait, so an idle tunnel holds no buffer.
+local SCRATCH = 65536
+local scratch = sok and sys.buffer(SCRATCH)
+
+local function copy_buf(a, b, idle, count)
+	local own
+	while true do
+		local n = a:read_into(scratch, clock.after(idle))
+		if not n then
+			return
+		end
+		local w = b:write_some(scratch, 1)
+		if not w then
+			return
+		end
+		if w == n then
+			own = nil
+		else
+			own = own or sys.buffer(SCRATCH)
+			own:set(scratch, w + 1)
+			if not b:write_buf(own, 1, clock.after(idle)) then
+				return
+			end
+		end
+		count(n)
+	end
+end
+
+local function copy_str(a, b, idle, count)
+	while true do
+		local s = a:read(65536, clock.after(idle))
+		if not s then
+			return
+		end
+		if not b:write(s, clock.after(idle)) then
+			return
+		end
+		count(#s)
+	end
+end
 
 -- Copies a to b until the end, then ends the write side of b. count(n)
 -- gets the size of each piece.
@@ -26,15 +71,10 @@ local function copy(a, first, b, idle, count)
 		end
 		count(#first)
 	end
-	while true do
-		local s = a:read(65536, clock.after(idle))
-		if not s then
-			break
-		end
-		if not b:write(s, clock.after(idle)) then
-			break
-		end
-		count(#s)
+	if scratch and a.read_into and b.write_buf then
+		copy_buf(a, b, idle, count)
+	else
+		copy_str(a, b, idle, count)
 	end
 	if b.shutdown then
 		b:shutdown()

@@ -34,6 +34,14 @@ local function upstream(req, res)
 	elseif req.path == "/slow" then
 		loop:sleep(2)
 		return res:send(200, "late")
+	elseif req.path == "/flood" then
+		res:start(101, { { "Upgrade", "flood" }, { "Connection", "upgrade" } })
+		local s = res:hijack()
+		for _ = 1, 8 do
+			s:write(BIG)
+		end
+		s:close()
+		return
 	elseif req.path == "/ws" then
 		res:start(101, { { "Upgrade", "echo" }, { "Connection", "upgrade" } })
 		local s, rest = res:hijack()
@@ -174,6 +182,26 @@ loop:spawn(function()
 	local more = s:read(4096, clock.after(5))
 	tap.is(more, "AGAIN", "upgrade: tunnel both ways")
 	s:close()
+
+	-- A slow client: the tunnel writes must wait, and no byte is lost.
+	s = assert(loop:connect("127.0.0.1", pl:port()))
+	s:write("GET /flood HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: flood\r\n\r\n")
+	local parts = {}
+	deadline = clock.after(20)
+	while true do
+		local d = s:read(65536, deadline)
+		if not d then
+			break
+		end
+		parts[#parts + 1] = d
+		if #parts % 16 == 0 then
+			loop:sleep(0.001)
+		end
+	end
+	s:close()
+	got = table.concat(parts)
+	local body = got:sub((got:find("\r\n\r\n", 1, true) or 0) + 4)
+	tap.ok(body == BIG:rep(8), ("tunnel to a slow client: %d of %d bytes"):format(#body, 8 * #BIG))
 
 	tap.ok(errors >= 3, "on_error for upstream failures")
 	-- The tunnel ends after both copies stop.
