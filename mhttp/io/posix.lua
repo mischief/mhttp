@@ -21,6 +21,11 @@ local errno = require("posix.errno")
 local ppoll = require("posix.poll")
 local signal = require("posix.signal")
 local clock = require("mhttp.clock")
+local sok, sys = pcall(require, "mhttp.sys")
+-- write(fd, s, i) writes from byte i of s.
+local write = sok and sys.write or function(fd, s, i)
+	return unistd.write(fd, i == 1 and s or s:sub(i))
+end
 
 local M = {}
 
@@ -133,7 +138,7 @@ function Stream:write(buf, deadline)
 		if not self.fd then
 			return nil, "closed"
 		end
-		local n, err, en = unistd.write(self.fd, off == 1 and buf or buf:sub(off))
+		local n, err, en = write(self.fd, buf, off)
 		if n == 0 then
 			-- A write that makes no progress would loop for ever.
 			return nil, "eof"

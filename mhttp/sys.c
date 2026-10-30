@@ -170,6 +170,41 @@ l_poll(lua_State *L)
 	return 1;
 }
 
+/*
+ * The error results of a read or a write: nil, the message and
+ * errno. EAGAIN gives "wouldblock" with no strerror call.
+ */
+static int
+ioerr(lua_State *L)
+{
+	int e = errno;
+
+	lua_pushnil(L);
+	if (e == EAGAIN || e == EWOULDBLOCK)
+		lua_pushliteral(L, "wouldblock");
+	else
+		lua_pushstring(L, strerror(e));
+	lua_pushinteger(L, e);
+	return 3;
+}
+
+/* write(fd, s[, i]): one write of bytes i to the end of s */
+static int
+l_write(lua_State *L)
+{
+	int fd = (int)luaL_checkinteger(L, 1);
+	size_t len;
+	const char *s = luaL_checklstring(L, 2, &len);
+	lua_Integer i = luaL_optinteger(L, 3, 1);
+	ssize_t n;
+
+	luaL_argcheck(L, i >= 1 && (size_t)i <= len + 1, 3, "out of range");
+	if ((n = write(fd, s + i - 1, len - (size_t)(i - 1))) == -1)
+		return ioerr(L);
+	lua_pushinteger(L, n);
+	return 1;
+}
+
 /* now(): seconds on the monotonic clock */
 static int
 l_now(lua_State *L)
@@ -189,6 +224,7 @@ static const luaL_Reg funcs[] = {
 	{"setproctitle", l_setproctitle},
 	{"poll", l_poll},
 	{"now", l_now},
+	{"write", l_write},
 	{NULL, NULL},
 };
 

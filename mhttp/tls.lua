@@ -171,7 +171,7 @@ function Stream:write(buf, deadline)
 		if not self.conn then
 			return nil, "closed"
 		end
-		local n, werr = self.conn:write(off == 1 and buf or buf:sub(off))
+		local n, werr = self.conn:write(buf, off)
 		if n == 0 then
 			-- A write that makes no progress would loop for ever.
 			return nil, "eof"

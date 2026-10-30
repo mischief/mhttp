@@ -267,13 +267,18 @@ ctx_read(lua_State *L)
 	return want(L, c, n);
 }
 
+/* write(s[, i]): one write of bytes i to the end of s */
 static int
 ctx_write(lua_State *L)
 {
 	struct ctx *c = checkctx(L);
 	size_t len;
 	const char *s = luaL_checklstring(L, 2, &len);
-	ssize_t n = tls_write(c->tls, s, len);
+	lua_Integer i = luaL_optinteger(L, 3, 1);
+	ssize_t n;
+
+	luaL_argcheck(L, i >= 1 && (size_t)i <= len + 1, 3, "out of range");
+	n = tls_write(c->tls, s + i - 1, len - (size_t)(i - 1));
 
 	if (n > 0) {
 		lua_pushinteger(L, n);
