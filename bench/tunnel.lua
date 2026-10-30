@@ -2,7 +2,7 @@
 -- mhttpx worker CPU for many idle and a few busy tunnels over TLS, as
 -- for a Tor bridge. The upstream sends pieces with a pause after each.
 -- MHTTP_PROFILE=1 prints a profile of the worker.
--- usage: lua bench/tunnel.lua [idle] [busy] [seconds] [gap ms]
+-- usage: lua bench/tunnel.lua [idle] [busy] [seconds] [gap ms] [upstreams]
 package.path = "./?.lua;./?/init.lua;" .. package.path
 if os.getenv("MHTTP_CPATH") then
 	package.cpath = os.getenv("MHTTP_CPATH") .. "/?.so;" .. package.cpath
@@ -34,6 +34,7 @@ local IDLE = tonumber(arg[1]) or 100
 local BUSY = tonumber(arg[2]) or 10
 local SECS = tonumber(arg[3]) or 10
 local GAP = (tonumber(arg[4]) or 5) / 1000
+local UPS = tonumber(arg[5]) or 4
 local SIZES = { 536, 553, 560, 560, 560, 3620, 4156, 7754 }
 
 local dir = os.tmpname()
@@ -51,10 +52,9 @@ end
 -- The upstream: answers 101, then sends pieces on /busy and only reads
 -- on the other paths.
 local up_port = free_port()
-local up_pid = assert(unistd.fork())
-if up_pid == 0 then
-	local loop = mpoll.new()
-	local l = assert(loop:listen("127.0.0.1", up_port))
+local up_loop = mpoll.new()
+local up_l = assert(up_loop:listen("127.0.0.1", up_port))
+local function upstream(loop, l)
 	local pieces = {}
 	for i, n in ipairs(SIZES) do
 		pieces[i] = ("x"):rep(n)
@@ -79,6 +79,16 @@ if up_pid == 0 then
 	loop:run()
 	unistd._exit(0)
 end
+-- The upstream processes share one listener, so that the upstream does
+-- not limit the rate.
+local up_pids = {}
+for i = 1, UPS do
+	up_pids[i] = assert(unistd.fork())
+	if up_pids[i] == 0 then
+		upstream(up_loop, up_l)
+	end
+end
+unistd.close(up_l.fd)
 
 local port = free_port()
 local conf = dir .. "/mhttpx.lua"
@@ -188,7 +198,9 @@ loop:spawn(function()
 	print(("idle %d busy %d gap %gms: %.2f MB/s, worker cpu %.1f%%, %.1f ms cpu per MB"):format(
 		IDLE, BUSY, GAP * 1000, db / dt / 1e6, 100 * dc / dt, 1000 * dc / (db / 1e6)))
 	signal.kill(mx_pid, signal.SIGTERM)
-	signal.kill(up_pid, signal.SIGKILL)
+	for _, pid in ipairs(up_pids) do
+		signal.kill(pid, signal.SIGKILL)
+	end
 	os.execute("rm -rf " .. dir)
 	os.exit(0)
 end)
