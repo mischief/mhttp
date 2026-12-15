@@ -2,7 +2,8 @@
 -- mhttpx worker CPU for many idle and a few busy tunnels over TLS, as
 -- for a Tor bridge. The upstream sends pieces with a pause after each.
 -- MHTTP_PROFILE=1 prints a profile of the worker.
--- usage: lua bench/tunnel.lua [idle] [busy] [seconds] [gap ms] [upstreams]
+-- With both set to 1, the busy clients also send pieces upstream.
+-- usage: lua bench/tunnel.lua [idle] [busy] [seconds] [gap ms] [upstreams] [both]
 package.path = "./?.lua;./?/init.lua;" .. package.path
 if os.getenv("MHTTP_CPATH") then
 	package.cpath = os.getenv("MHTTP_CPATH") .. "/?.so;" .. package.cpath
@@ -35,6 +36,7 @@ local BUSY = tonumber(arg[2]) or 10
 local SECS = tonumber(arg[3]) or 10
 local GAP = (tonumber(arg[4]) or 5) / 1000
 local UPS = tonumber(arg[5]) or 4
+local BOTH = arg[6] == "1"
 local SIZES = { 536, 553, 560, 560, 560, 3620, 4156, 7754 }
 
 local dir = os.tmpname()
@@ -63,6 +65,9 @@ local function upstream(loop, l)
 		res:start(101, { { "Upgrade", "websocket" }, { "Connection", "upgrade" } })
 		local s = res:hijack()
 		if req.path == "/busy" then
+			loop:spawn(function()
+				while s:read(65536, clock.after(3600)) do end
+			end)
 			local i = 0
 			while true do
 				i = i + 1
@@ -147,6 +152,10 @@ end
 
 local loop = mpoll.new()
 local got, ready = 0, 0
+local pieces = {}
+for i, n in ipairs(SIZES) do
+	pieces[i] = ("y"):rep(n)
+end
 local function tunnel(path)
 	loop:spawn(function()
 		local s
@@ -166,6 +175,18 @@ local function tunnel(path)
 		end
 		assert(buf:find("^HTTP/1.1 101"), buf)
 		ready = ready + 1
+		if BOTH and path == "/busy" then
+			loop:spawn(function()
+				local i = 0
+				while true do
+					i = i + 1
+					if not s:write(pieces[i % #pieces + 1], clock.after(30)) then
+						break
+					end
+					loop:sleep(GAP)
+				end
+			end)
+		end
 		while true do
 			local d = s:read(65536, clock.after(3600))
 			if not d then
