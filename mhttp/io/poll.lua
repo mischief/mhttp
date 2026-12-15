@@ -64,6 +64,12 @@ local TAG = {}
 local Loop = {}
 Loop.__index = Loop
 
+-- The values that a wait returns, shared so that a wake makes no table.
+local GO = table.pack(true)
+local CLOSED = table.pack(nil, "closed")
+local TIMEOUT = table.pack(nil, "timeout")
+local NONE = table.pack()
+
 -- The fd waits of parked tasks, on a kqueue or epoll poller. Each
 -- direction of an fd has one armed watch, keyed fd * 4 + want, and the
 -- tasks that wait on it.
@@ -121,12 +127,15 @@ function Q:take(key, woken, k)
 	self.parked[co].key = nil
 	k = k + 1
 	woken[k] = co
-	for _, c in ipairs(self.extra[key] or {}) do
-		self.parked[c].key = nil
-		k = k + 1
-		woken[k] = c
+	local l = self.extra[key]
+	if l then
+		for _, c in ipairs(l) do
+			self.parked[c].key = nil
+			k = k + 1
+			woken[k] = c
+		end
+		self.extra[key] = nil
 	end
-	self.extra[key] = nil
 	return k
 end
 
@@ -144,7 +153,7 @@ function Q:gather(ms)
 		k = self:take(out[2 * i - 1] * 4 + out[2 * i], woken, k)
 	end
 	for i = 1, k do
-		self:ready_task(woken[i], true)
+		self:ready_task(woken[i], GO)
 		woken[i] = nil
 	end
 	return true
@@ -158,7 +167,7 @@ function Q:closing(fd)
 		self.kq:forget(fd)
 	end
 	for i = 1, k do
-		self:ready_task(woken[i], nil, "closed")
+		self:ready_task(woken[i], CLOSED)
 	end
 end
 
@@ -199,7 +208,7 @@ function P:gather(ms)
 		woken[i] = self.ptasks[ready[i]]
 	end
 	for i = 1, r do
-		self:ready_task(woken[i], true)
+		self:ready_task(woken[i], GO)
 		woken[i] = nil
 	end
 	return true
@@ -208,7 +217,7 @@ end
 function P:closing(fd)
 	for co, p in pairs(self.parked) do
 		if p.fd == fd then
-			self:ready_task(co, nil, "closed")
+			self:ready_task(co, CLOSED)
 		end
 	end
 end
@@ -228,8 +237,15 @@ function M.new(opts)
 		make_poller = nil
 	end
 	local loop = setmetatable({
+		-- Tasks to resume, and the values for each. Spare is the
+		-- other pair, which run swaps in.
 		ready = {},
+		rargs = {},
+		spare = {},
+		spare_args = {},
 		parked = {},
+		-- The parked record of each live task, used again at each park.
+		recs = {},
 		pfds = {},
 		ptasks = {},
 		pn = 0,
@@ -261,14 +277,17 @@ function M.new(opts)
 	return loop
 end
 
--- Makes a parked task ready. Its wait returns the values.
-function Loop:ready_task(co, ...)
+-- Makes a parked task ready. Its wait returns the values in args, a
+-- table from table.pack.
+function Loop:ready_task(co, args)
 	local p = self.parked[co]
 	if p and (p.slot or p.key) then
 		self:unwatch(co, p)
 	end
 	self.parked[co] = nil
-	self.ready[#self.ready + 1] = table.pack(co, ...)
+	local n = #self.ready + 1
+	self.ready[n] = co
+	self.rargs[n] = args
 end
 
 --- Makes a task in `suspend` ready. `suspend` returns the values.
@@ -278,8 +297,19 @@ function Loop:wake(co, ...)
 	if not (p and p.suspended) then
 		return false
 	end
-	self:ready_task(co, ...)
+	self:ready_task(co, table.pack(...))
 	return true
+end
+
+-- The count hook of max_run. It raises an error in a task that has run
+-- too long since its resume.
+local function watchdog(loop)
+	return function()
+		if loop.since and clock.now() - loop.since > loop.max_run then
+			loop.since = nil
+			error(("task ran %g seconds without a yield"):format(loop.max_run), 2)
+		end
+	end
 end
 
 --- Starts fn(...) in a new task. It runs on a later pass of the loop.
@@ -287,7 +317,13 @@ end
 function Loop:spawn(fn, ...)
 	local co = coroutine.create(fn)
 	self.count = self.count + 1
-	self.ready[#self.ready + 1] = table.pack(co, ...)
+	if self.max_run then
+		self.watchdog = self.watchdog or watchdog(self)
+		debug.sethook(co, self.watchdog, "", 1000000)
+	end
+	local n = #self.ready + 1
+	self.ready[n] = co
+	self.rargs[n] = table.pack(...)
 	return co
 end
 
@@ -328,48 +364,48 @@ function Loop:sleep(sec)
 	coroutine.yield(TAG, nil, nil, deadline)
 end
 
--- The count hook of max_run. It raises an error in a task that has run
--- too long since its resume.
-local function watchdog(loop)
-	return function()
-		if loop.since and clock.now() - loop.since > loop.max_run then
-			loop.since = nil
-			error(("task ran %g seconds without a yield"):format(loop.max_run), 2)
+-- Parks co after its resume returned ok, tag and the rest. The values
+-- come as arguments, not in a table, to make no garbage.
+local function park(self, co, ok, tag, fd, mask, deadline, suspended)
+	self.since = nil
+	self.current = nil
+	if not ok then
+		self.count = self.count - 1
+		self.recs[co] = nil
+		self.on_error(debug.traceback(co, tostring(tag)), co)
+	elseif coroutine.status(co) == "dead" then
+		self.count = self.count - 1
+		self.recs[co] = nil
+	elseif tag ~= TAG then
+		self.count = self.count - 1
+		self.recs[co] = nil
+		self.on_error("a task yielded outside mhttp.io.poll; use mhttp.coro", co)
+	else
+		local p = self.recs[co]
+		if not p then
+			p = {}
+			self.recs[co] = p
+		end
+		p.fd, p.mask, p.deadline, p.suspended = fd, mask, deadline, suspended
+		self.parked[co] = p
+		if fd then
+			self:watch(co, p)
+		end
+		local nd = self.next_deadline
+		if deadline and (not nd or deadline < nd) then
+			self.next_deadline = deadline
 		end
 	end
 end
 
--- Resumes one task and parks it again when it yields.
-function Loop:step(r)
-	local co = r[1]
+-- Resumes one task with the values in args, and parks it again when it
+-- yields.
+function Loop:step(co, args)
 	self.current = co
 	if self.max_run then
-		self.watchdog = self.watchdog or watchdog(self)
 		self.since = clock.now()
-		debug.sethook(co, self.watchdog, "", 1000000)
 	end
-	local out = table.pack(coroutine.resume(co, table.unpack(r, 2, r.n)))
-	self.since = nil
-	self.current = nil
-	if not out[1] then
-		self.count = self.count - 1
-		self.on_error(debug.traceback(co, tostring(out[2])), co)
-	elseif coroutine.status(co) == "dead" then
-		self.count = self.count - 1
-	elseif out[2] ~= TAG then
-		self.count = self.count - 1
-		self.on_error("a task yielded outside mhttp.io.poll; use mhttp.coro", co)
-	else
-		local p = { fd = out[3], mask = out[4], deadline = out[5], suspended = out[6] }
-		self.parked[co] = p
-		if p.fd then
-			self:watch(co, p)
-		end
-		local nd = self.next_deadline
-		if p.deadline and (not nd or p.deadline < nd) then
-			self.next_deadline = p.deadline
-		end
-	end
+	park(self, co, coroutine.resume(co, table.unpack(args, 1, args.n)))
 end
 
 -- Polls the parked tasks once, at most until the first deadline.
@@ -406,9 +442,9 @@ function Loop:poll()
 	end)
 	for _, e in ipairs(expired) do
 		if e.p.fd then
-			self:ready_task(e.co, nil, "timeout")
+			self:ready_task(e.co, TIMEOUT)
 		else
-			self:ready_task(e.co)
+			self:ready_task(e.co, NONE)
 		end
 	end
 end
@@ -417,11 +453,14 @@ end
 function Loop:run()
 	self.stopping = false
 	while self.count > 0 and not self.stopping do
-		local ready = self.ready
-		self.ready = {}
-		for _, r in ipairs(ready) do
-			self:step(r)
+		local ready, args = self.ready, self.rargs
+		self.ready, self.rargs = self.spare or {}, self.spare_args or {}
+		self.spare, self.spare_args = nil, nil
+		for i = 1, #ready do
+			self:step(ready[i], args[i])
+			ready[i], args[i] = nil, nil
 		end
+		self.spare, self.spare_args = ready, args
 		if self.count > 0 and not self.stopping then
 			self:poll()
 		end
