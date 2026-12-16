@@ -242,7 +242,8 @@ function Response:hijack()
 	return c.s, c.p:rest()
 end
 
--- Writes the request head and body.
+-- Writes the request head and body. A body function that raises gives
+-- nil, its error and true.
 local function send(c, head, body, deadline, chunked)
 	if type(body) == "string" or body == nil then
 		return c.s:write(head .. (body or ""), deadline)
@@ -252,7 +253,10 @@ local function send(c, head, body, deadline, chunked)
 		return nil, err
 	end
 	while true do
-		local piece = body()
+		local bok, piece = pcall(body)
+		if not bok then
+			return nil, piece, true
+		end
 		if piece == nil then
 			break
 		end
@@ -333,7 +337,12 @@ function Client:once(req, u, deadline, fresh)
 	-- been closed by the server while idle. That request can be retried.
 	local retry = c.reused and IDEMPOTENT[method] and type(body) ~= "function"
 	c.got = false
-	local ok, werr = send(c, head, body, deadline, chunked)
+	local ok, werr, body_failed = send(c, head, body, deadline, chunked)
+	if body_failed then
+		-- The upstream has part of a request. The connection cannot go on.
+		c.s:close()
+		return fail("body", werr)
+	end
 	c.p:expect(method)
 	local res
 	while true do
@@ -401,6 +410,8 @@ local REDIRECT = { [301] = true, [302] = true, [303] = true, [307] = true, [308]
  - `method` (GET), `headers`
  - `body`: a string, or a function that returns pieces and then nil.
    With a function, `length` sets Content-Length; else it is chunked.
+   When the function raises, the request stops with an error of kind
+   "body" and the connection closes.
  - `timeout`: seconds for the whole request, redirects included;
    math.huge for none
  - `idle`: seconds to wait for each read

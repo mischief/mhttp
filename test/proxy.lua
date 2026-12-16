@@ -164,8 +164,16 @@ loop:spawn(function()
 	local r2, err = c:get(base .. "/cut")
 	tap.ok(not r2 and err, "a cut upstream body cuts the client body")
 
-	-- WebSocket style upgrade, with data sent right after the head.
+	-- A bad chunk from the client: its status comes back, not a 5xx.
 	local s = assert(loop:connect("127.0.0.1", pl:port()))
+	s:write("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+		.. "3\r\nabc\r\nzz\r\n\r\n")
+	local bad = s:read(4096, clock.after(5)) or ""
+	tap.ok(bad:find("^HTTP/1.1 400"), "a bad request body gives 400: " .. bad:match("^[^\r]*"))
+	s:close()
+
+	-- WebSocket style upgrade, with data sent right after the head.
+	s = assert(loop:connect("127.0.0.1", pl:port()))
 	s:write("GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nhello")
 	local got = ""
 	local deadline = clock.after(5)

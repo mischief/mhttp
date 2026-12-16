@@ -192,11 +192,12 @@ function M.handler(opts)
 			opts.request_headers(req, h)
 		end
 
-		local body, length
+		local body, length, body_err
 		if not req.done then
 			body = function()
 				local s, err = req:read()
 				if err then
+					body_err = err
 					error(err.message or tostring(err), 0)
 				end
 				return s
@@ -216,6 +217,14 @@ function M.handler(opts)
 			length = length,
 			stream = true,
 		})
+		if not up and body_err then
+			-- The client sent a bad body; the upstream is not at fault.
+			if res.started then
+				return res:abort()
+			end
+			return res:send(body_err.status or 400, (body_err.message or "bad request body") .. "\n",
+				{ { "Content-Type", "text/plain; charset=utf-8" } })
+		end
 		if not up then
 			failed(err, req)
 			if res.started then
