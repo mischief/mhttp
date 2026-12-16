@@ -277,7 +277,9 @@ function Response:start(status, h)
 	if status < 200 and status ~= 101 then
 		return nil, "use inform for 1xx responses"
 	end
-	local hs = self.headers
+	-- Work on a copy, so that a refused start leaves the fields as they
+	-- were and the handler can still send an error.
+	local hs = self.headers:clone()
 	if h then
 		for _, name, value in headers.from(h):each() do
 			hs:add(name, value)
@@ -332,6 +334,7 @@ function Response:start(status, h)
 	if not head then
 		return nil, err
 	end
+	self.headers = hs
 	self.started, self.close, self.tunnel = true, close, tunnel
 	self.pending = head
 	return true
