@@ -239,7 +239,7 @@ local function action(r, env)
 		assert(type(d.to) == "string", "redirect needs a target")
 		local status = d.status or 301
 		return function(req, res)
-			local host = (req.headers:get("host") or ""):gsub(":%d+$", "")
+			local host = (req.headers:get("host") or ""):gsub(":%d*$", "")
 			return res:send(status, "", { { "Location", expand(d.to, req, host) } })
 		end
 	elseif r.status or r.body then
@@ -474,7 +474,9 @@ function M.compile(cfg, env)
 			if host == "" then
 				return res:send(400, "no host\n", TEXT)
 			end
-			return res:send(301, "", { { "Location", "https://" .. host .. port .. req.target } })
+			-- Only an origin-form target can follow the host.
+			local target = req.form == "origin" and req.target or "/"
+			return res:send(301, "", { { "Location", "https://" .. host .. port .. target } })
 		elseif kind == "http" and not cs.http or kind == "https" and not cs.https then
 			return res:send(421, "unknown host\n", TEXT)
 		end
@@ -514,7 +516,7 @@ function M.compile(cfg, env)
 			req.site, req.site_host = acme, ""
 			return answer(req, res)
 		end
-		local host = (req.headers:get("host") or ""):lower():gsub(":%d+$", ""):gsub("%.$", "")
+		local host = (req.headers:get("host") or ""):lower():gsub(":%d*$", ""):gsub("%.$", "")
 		req.site, req.site_host = lookup(host), host
 		return answer(req, res)
 	end

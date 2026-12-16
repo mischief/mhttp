@@ -197,7 +197,8 @@ end
 --- The default access log line of an entry.
 function M.line(e)
 	return ("%s %s %s \"%s %s HTTP/%s\" %d %d %.3f\n"):format(
-		os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(e.time)), e.client or "-", e.host or "-",
+		os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(e.time)), e.client or "-",
+		(e.host or "") ~= "" and e.host or "-",
 		e.method, e.target, e.version, e.status, e.bytes, e.duration)
 end
 

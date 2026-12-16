@@ -51,6 +51,8 @@ local function bad(text, want, name)
 end
 bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", prxy = "http://x" } } }]],
 	"unknown field prxy", "unknown field")
+tap.ok(daemon.line({ time = 0, host = "", method = "GET", target = "/", version = "1.1",
+	status = 200, bytes = 0, duration = 0 }):find('Z %- %- "GET'), "an empty Host logs as -")
 bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", proxy = "x", static = "/" } } }]],
 	"one action", "two actions")
 bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", status = 200 },
@@ -233,6 +235,15 @@ tap.try("mhttpx", function()
 	tap.is(res.headers:get("location"), ("https://files.test:%d/a?b=c"):format(sport),
 		"redirect keeps the https port and target")
 	tap.is(assert(get("http", "nowhere.example", "/")).status, 301, "default redirects")
+	res = assert(get("http", "files.test:", "/e"))
+	tap.is(res.headers:get("location"), ("https://files.test:%d/e"):format(sport),
+		"a Host with an empty port")
+	-- Through a client proxy the target is in absolute form.
+	local pc = client.new({ timeout = 5, proxy = ("http://127.0.0.1:%d"):format(port) })
+	res = assert(pc:request({ url = "http://files.test/a?b=c" }))
+	tap.is(res.headers:get("location"), ("https://files.test:%d/"):format(sport),
+		"an absolute-form target does not follow the host in a redirect")
+	pc:close()
 	tap.is(assert(get("http", "plain.test", "/")).body, "plain", "https = false serves http")
 	tap.is(assert(get("https", "plain.test", "/")).status, 404, "https = false is not on https")
 	tap.is(assert(get("http", "both.test", "/")).body, "both", "http = \"serve\"")
