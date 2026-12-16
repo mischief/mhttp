@@ -50,8 +50,8 @@ local res = client.new():get("https://example.com/")
   host. In a site, the most specific path pattern answers, so the order
   of the rules does not matter. Actions are proxy (with WebSockets,
   over TCP or a unix socket), static files, CGI, Lua handlers in the
-  worker, redirects and fixed replies; header changes add up
-  by path. http redirects to https by itself, and serves ACME
+  worker, redirects and fixed replies; header changes and Lua
+  hooks that can refuse or change a request add up by path. http redirects to https by itself, and serves ACME
   challenges. The access log goes to stdout, syslog, files that can be
   rotated, or a Lua function, set per site and path. TLS picks a cert
   per SNI name. A root master binds the

@@ -63,6 +63,14 @@ return {
 			["/cgi-bin/*"] = { cgi = "/var/www/cgi-bin", strip = true },
 			["/old"] = { redirect = "https://{host}/new" },
 			["/health"] = { status = 200, body = "ok\n", log = false },
+			-- before runs before the action. nil lets the request
+			-- through; a status, body and headers answer it. It may
+			-- change req. They add up by path; before = false drops them.
+			["/api/export/*"] = { before = function(req)
+				if not (req.headers:get("cookie") or ""):find("session=", 1, true) then
+					return 403, "sign in first\n"
+				end
+			end },
 		},
 		{ host = "mirror.example.org", static = { root = "/var/www/mirror", list = true } },
 		{ host = "*.example.org", status = 404, body = "no such site\n" },

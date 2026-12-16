@@ -8,6 +8,13 @@ start with "/" are path patterns. The most specific path with an action
 answers. Headers add up from the least to the most specific path. The
 fields of the site itself apply to each path.
 
+A `before` is `function(req)` that runs before the action, after
+`request_headers`. It returns nil to let the request through, or a
+status, an optional body and optional header fields to answer it. It
+may change req, such as its header fields; the action sees the changes.
+They add up like headers and run from the site to the most specific
+path. `before = false` drops the ones above.
+
 In a pattern, `*` stands for any run of characters, "/" included.
 
 @module mhttpx.rules
@@ -26,7 +33,7 @@ M.ACTIONS = { "proxy", "static", "cgi", "handler", "redirect", "status" }
 local ROUTE = {
 	proxy = true, static = true, cgi = true, handler = true, redirect = true, status = true,
 	body = true,
-	headers = true, request_headers = true, strip = true, log = true,
+	headers = true, request_headers = true, strip = true, log = true, before = true,
 }
 local SITE = { host = true, http = true, https = true }
 local ACME = "^/%.well%-known/acme%-challenge/"
@@ -276,6 +283,9 @@ local function route(r, env, where, pattern)
 	if strip ~= nil and type(strip) ~= "string" then
 		error(where .. ": strip must be a path or true", 0)
 	end
+	if r.before ~= nil and r.before ~= false and type(r.before) ~= "function" then
+		error(where .. ": before must be a function or false", 0)
+	end
 	local ok, fn = pcall(action, r, env)
 	if not ok then
 		error(("%s: %s"):format(where, tostring(fn)), 0)
@@ -292,6 +302,7 @@ local function route(r, env, where, pattern)
 		request_headers = r.request_headers,
 		strip = strip and strip:gsub("/+$", ""),
 		log = r.log,
+		before = r.before,
 	}
 end
 
@@ -358,8 +369,13 @@ local function serve(cs, req, res)
 			chain[#chain + 1] = p.r
 		end
 	end
-	local resp, fn, strip = {}, nil, nil
+	local resp, befores, fn, strip = {}, {}, nil, nil
 	for _, r in ipairs(chain) do
+		if r.before == false then
+			befores = {}
+		elseif r.before then
+			befores[#befores + 1] = r.before
+		end
 		if r.request_headers then
 			apply(req.headers, r.request_headers)
 		end
@@ -386,6 +402,13 @@ local function serve(cs, req, res)
 				apply(self.headers, t)
 			end
 			return start(self, status)
+		end
+	end
+	for _, before in ipairs(befores) do
+		local status, body, h = before(req)
+		if status ~= nil then
+			assert(math.type(status) == "integer", "before must return nil or a status")
+			return res:send(status, body, h or (body and TEXT))
 		end
 	end
 	if not fn then

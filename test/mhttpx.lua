@@ -55,6 +55,8 @@ tap.ok(daemon.line({ time = 0, host = "", method = "GET", target = "/", version 
 	status = 200, bytes = 0, duration = 0 }):find('Z %- %- "GET'), "an empty Host logs as -")
 bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", proxy = "x", static = "/" } } }]],
 	"one action", "two actions")
+bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", before = 403 } } }]],
+	"before must be a function", "before not a function")
 bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", status = 200 },
 	{ host = "A", status = 201 } } }]], "in two sites", "duplicate host")
 bad([[return { listen = { https = "127.0.0.1:1" }, sites = {} }]], "https needs certs", "no certs")
@@ -154,6 +156,17 @@ return {
 		{ host = "unix.test", proxy = "unix:" .. %q },
 		{ host = "fn.test", handler = function(req, res) return res:send(200, "fn " .. req.path) end },
 		{ host = "mod.test", ["/app/*"] = { handler = "mhttpx_test_app" } },
+		{ host = "check.test", proxy = up,
+			before = function(req)
+				if req.headers:get("x-block") then return 418 end
+			end,
+			["/api/*"] = { before = function(req)
+				if not (req.headers:get("cookie") or ""):find("ok=1", 1, true) then
+					return 403, "no cookie\n", { ["X-Why"] = "cookie" }
+				end
+			end },
+			["/open/*"] = { before = false, status = 200, body = "open" },
+		},
 	},
 }
 ]]):format(up_port, dir .. "/access.log", port, dir .. "/front.sock",
@@ -225,6 +238,22 @@ tap.try("mhttpx", function()
 	tap.is(assert(get(S, "cfg.test", "/c")).body, "hey /c function", "handler config")
 	tap.is(assert(get(S, "files.test", "/quiet/a")).body, "shh", "quiet path")
 	tap.is(assert(get(S, "logfn.test", "/")).body, "x", "log function site")
+
+	local function cget(path, h)
+		h[#h + 1] = { "Host", "check.test" }
+		return assert(c:request({ url = ("https://127.0.0.1:%d%s"):format(sport, path), headers = h }))
+	end
+	tap.is(cget("/x", {}).status, 200, "before lets a request through")
+	tap.is(cget("/x", { { "X-Block", "1" } }).status, 418, "a site before answers")
+	res = cget("/api/q", {})
+	tap.is(res.status, 403, "a path before answers")
+	tap.is(res.body, "no cookie\n", "before gives the body")
+	tap.is(res.headers:get("x-why"), "cookie", "before gives headers")
+	res = cget("/api/q", { { "Cookie", "a=b; ok=1" } })
+	tap.ok(res.status == 200 and res.body:find("^GET /api/q"), "before passes to the proxy of the site")
+	tap.is(cget("/api/q", { { "Cookie", "ok=1" }, { "X-Block", "1" } }).status, 418,
+		"site befores run first")
+	tap.is(cget("/open/q", { { "X-Block", "1" } }).body, "open", "before = false drops them")
 	-- Rotation: the next line goes to a new file.
 	assert(os.rename(dir .. "/access.log", dir .. "/access.log.0"))
 	bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", handler = "no.such.mod" } } }]],
