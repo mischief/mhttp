@@ -1,0 +1,8 @@
+è¨HTTP/1.1 301 Moved
+Location: http://b.t"st:8080/x
+Content-Length: 0
+
+HTTP/OK
+Content-Length: 2
+
+hi

@@ -1,0 +1,9 @@
+sGET /out HTTP/1.1
+Host: a
+
+GET /up/secret.txt HTTP/1.1
+Host: a
+
+GET /%2e%2e/secret.txt HTTP/1.1
+Host: a
+

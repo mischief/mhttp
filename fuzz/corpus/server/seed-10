@@ -1,0 +1,6 @@
+rGET /ws HTTP/1.1
+Host: a
+Connection: Upgrade
+Upgrade: websocket
+
+rest

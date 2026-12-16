@@ -100,7 +100,7 @@ or `luarocks make` and `luarocks test`. `bench/rps.lua` takes a mode:
 (one `mhttp.io.poll` loop) or
 `reuseport` (several event loops on one port). `bench/tunnel.lua` gives
 the CPU of an mhttpx worker for many idle and a few busy tunnels, on
-Linux. `fuzz/parse.lua` is an lfuzz
-target. `test/event.lua` and the event benchmarks need the `event`
-library; set `MHTTP_EVENT_LUA` to its lua directory when it is not at
+Linux. `fuzz/` holds AFL++ targets for every parser that network
+input reaches; see `fuzz/README`. `test/event.lua` and the event
+benchmarks need the `event` library; set `MHTTP_EVENT_LUA` to its lua directory when it is not at
 `../event/lua`.

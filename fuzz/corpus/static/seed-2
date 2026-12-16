@@ -1,0 +1,5 @@
+jGET /a.txt HTTP/1.1
+Host: a
+Range: bytes=-5
+If-Range: Sat, 03 Feb 2001 04:05:06 GMT
+

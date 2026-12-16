@@ -1,0 +1,8 @@
+0HTTP/1.1 302 Found
+Location: //other.test/x
+Content-Length: 0
+
+HTTP/1.1 200 OK
+Content-Length: 2
+
+ok

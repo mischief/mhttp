@@ -1,0 +1,33 @@
+Fuzzing
+
+lfuzz is an AFL++ harness. A target is a Lua script that returns a
+function of one input string. An error that escapes the function is a
+bug: the harness aborts. AFL sees the C edges and the Lua lines.
+
+  parse    mhttp.parse on requests and responses, in pieces
+  server   mhttp.server and mhttp.router; the output must parse
+  static   mhttp.static; no byte from outside the root, and each 206
+           holds the bytes of its Content-Range
+  client   mhttp.client on upstream replies and redirects; requests
+           must parse, and credentials stay with their origin
+  values   URLs, references, percent-coding, queries, dates, token
+           lists and router paths, with round trips
+  mhttpx   the rules, the proxy and the access log line, on client
+           and upstream bytes
+
+Run targets for 10 minutes each (needs afl-clang-fast):
+
+  fuzz/run.sh 600 [target ...]
+
+This builds build-fuzz with afl-clang-fast, ASan and UBSan. Crashes
+land in build-fuzz/out/<target>/default/crashes. Replay one:
+
+  fuzz/run.sh replay server build-fuzz/out/server/default/crashes/id:...
+
+After a fix, copy the crash into corpus/<target>/. The normal build
+replays the corpus in the fuzz suite:
+
+  meson test -C build --suite fuzz
+
+seeds.lua writes the seed corpus. dict/http.dict serves every target
+that has no dictionary of its own.

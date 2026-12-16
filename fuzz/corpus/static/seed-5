@@ -1,0 +1,5 @@
+	GET /a.txt HTTP/1.1
+Host: a
+If-Match: "y"
+If-Unmodified-Since: Sunday, 06-Nov-94 08:49:37 GMT
+

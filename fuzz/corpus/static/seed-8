@@ -1,0 +1,9 @@
+¨GET /files/in.txt HTTP/1.1
+Host: a
+
+GET /files/.env HTTP/1.1
+Host: a
+
+GET /files/sub/deeper/ HTTP/1.1
+Host: a
+

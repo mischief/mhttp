@@ -1,0 +1,8 @@
+ŸHEAD /a.txt HTTP/1.1
+Host: a
+Accept-Encoding: gzip
+
+GET /sub/x.txt HTTP/1.1
+Host: a
+Accept-Encoding: gzip
+

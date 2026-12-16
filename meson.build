@@ -26,6 +26,7 @@ if lua_dep.found()
 endif
 
 src = meson.current_source_dir()
+fuzz_targets = ['parse', 'server', 'static', 'client', 'values', 'mhttpx']
 
 foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router',
             'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
@@ -41,6 +42,21 @@ foreach t : ['poll', 'pool', 'proxy', 'buf', 'http', 'mhttpx']
        protocol : 'tap', workdir : src, timeout : 120,
        env : ['MHTTP_CPATH=' + meson.project_build_root(), 'MHTTP_POLLER=poll'])
 endforeach
+
+# Fuzz harness. Built with afl-clang-fast it runs under afl-fuzz (see
+# fuzz/run.sh); the 'fuzz' suite replays the saved corpus.
+if lua_dep.found()
+  lfuzz = executable('lfuzz', 'fuzz/lfuzz.c',
+    dependencies : [lua_dep, meson.get_compiler('c').find_library('dl', required : false)],
+    export_dynamic : true)
+  foreach t : fuzz_targets
+    test('fuzz-' + t, lfuzz,
+         args : [files('fuzz' / t + '.lua'), src / 'fuzz' / 'corpus' / t],
+         workdir : src, suite : 'fuzz', timeout : 300,
+         env : ['LUA_PATH=' + src + '/?.lua;;',
+                'LUA_CPATH=' + meson.project_build_root() + '/?.so;;'])
+  endforeach
+endif
 
 # meson test --benchmark -v
 benchmark('parse', lua, args : [files('bench/parse.lua')],

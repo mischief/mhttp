@@ -1,0 +1,7 @@
+t‘HTTP/1.1 101 Switching Protocols
+Upgrade: x
+Connection: upgrade
+
+rawHTTP/1.1 304 Not Modified
+Content-Length: 99
+

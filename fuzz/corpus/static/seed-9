@@ -1,0 +1,10 @@
+ÝGET /a.txt%00.html HTTP/1.1
+Host: a
+
+GET //a.txt HTTP/1.1
+Host: a
+
+GET /empty HTTP/1.1
+Host: a
+Range: bytes=0-
+

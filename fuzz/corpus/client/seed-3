@@ -1,0 +1,7 @@
+WŸHTTP/1.0 200 OK
+
+body until closeHTTP/1.1 101 Switching Protocols
+Upgrade: x
+Connection: upgrade
+
+raw
