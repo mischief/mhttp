@@ -281,8 +281,13 @@ function Response:start(status, h)
 	-- were and the handler can still send an error.
 	local hs = self.headers:clone()
 	if h then
-		for _, name, value in headers.from(h):each() do
-			hs:add(name, value)
+		local ok, err = pcall(function()
+			for _, name, value in headers.from(h):each() do
+				hs:add(name, value)
+			end
+		end)
+		if not ok then
+			return nil, err
 		end
 	end
 	if hs:has("transfer-encoding") then
