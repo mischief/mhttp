@@ -21,7 +21,8 @@ tap.is(url.authority(u), "[::1]", "ipv6: brackets in authority, default port lef
 tap.is(url.authority(u, true), "[::1]:80", "ipv6: port when asked")
 tap.is(url.target(url.parse("http://h")), "/", "empty path is /")
 
-for _, bad in ipairs({ "http://h:99999/", "http://h:x/", "http://h/ a", "http://h/\n" }) do
+for _, bad in ipairs({ "http://h:99999/", "http://h:x/", "http://h/ a", "http://h/\n",
+	"http://b.t\"st/", "http://a<b/", "http://a{b}/" }) do
 	tap.ok(url.parse(bad) == nil, "parse refuses " .. bad:gsub("%c", "?"))
 end
 

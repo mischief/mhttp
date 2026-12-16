@@ -46,10 +46,12 @@ function M.parse(s)
 			hostport = auth
 		end
 		local host, port = hostport:match("^%[([%x:.A-Za-z%-_~!$&'()*+,;=]+)%](.*)$")
+		local bracket = host ~= nil
 		if not host then
 			host, port = hostport:match("^([^:%[%]]*)(.*)$")
 		end
-		if not host then
+		-- A reg-name: unreserved, sub-delims and pct-encoded.
+		if not host or not (bracket or host:find("^[%w%-._~!$&'()*+,;=%%]*$")) then
 			return nil, "bad host"
 		end
 		if port ~= "" then
