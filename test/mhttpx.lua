@@ -68,9 +68,10 @@ local up_pid = assert(unistd.fork())
 if up_pid == 0 then
 	local l = assert(posix.listen("127.0.0.1", up_port))
 	local srv = server.new({ handler = function(req, res)
-		res:send(200, ("%s %s xff=%s proto=%s host=%s"):format(req.method, req.target,
+		local subj = req.headers:get("x-client-subject")
+		res:send(200, ("%s %s xff=%s proto=%s host=%s%s"):format(req.method, req.target,
 			req.headers:get("x-forwarded-for") or "", req.headers:get("x-forwarded-proto") or "",
-			req.headers:get("host") or ""))
+			req.headers:get("host") or "", subj and " subject=" .. subj or ""))
 	end })
 	while true do
 		local s = l:accept()
@@ -131,10 +132,22 @@ return {
 		metrics = "127.0.0.1:%d",
 	},
 	certs = { { %q, %q } },
+	tls = { client_auth = "optional", ca = %q },
 	acme = %q,
 	default = 404,
 	sites = {
 		{ host = "app.test", proxy = up },
+		{ host = "cert.test", http = "serve", proxy = up,
+			request_headers = { ["X-Client-Subject"] = false },
+			before = function(req)
+				local t = req.stream_info and req.stream_info.tls
+				local s = t and t.peer and t.peer.subject
+				if s then req.headers:set("X-Client-Subject", s) end
+			end,
+			["/admin/*"] = { before = function(req)
+				if not req.headers:has("x-client-subject") then return 403 end
+			end },
+		},
 		{ host = { "files.test", "www.files.test" },
 			static = %q,
 			["/nlos/*"] = { headers = isolate },
@@ -171,7 +184,7 @@ return {
 }
 ]]):format(up_port, dir .. "/access.log", port, dir .. "/front.sock",
 		("%q"):format("127.0.0.1:" .. sport), mport,
-		certs .. "server.pem", certs .. "server.key", dir .. "/acme", dir .. "/www", note, dir .. "/note.log", sock))
+		certs .. "server.pem", certs .. "server.key", certs .. "ca.pem", dir .. "/acme", dir .. "/www", note, dir .. "/note.log", sock))
 end
 config("first")
 local cfg, lerr = daemon.load(conf)
@@ -229,6 +242,23 @@ tap.try("mhttpx", function()
 	tap.is(assert(get(S, "note.test", "/")).body, "first", "before reload")
 	tap.is(assert(get(S, "unix.test", "/u?v=1")).body, "unix /u?v=1 host=unix.test", "unix socket upstream")
 	tap.is(assert(get(S, "fn.test", "/z")).body, "fn /z", "handler function")
+
+	-- before passes the client certificate subject, never the client's own.
+	local function sget(cl, scheme, path)
+		local p = scheme == "https" and sport or port
+		return assert(cl:request({ url = ("%s://127.0.0.1:%d%s"):format(scheme, p, path),
+			headers = { { "Host", "cert.test" }, { "X-Client-Subject", "/CN=mallory" } } }))
+	end
+	res = sget(c, "https", "/s")
+	tap.ok(not res.body:find("subject="), "no certificate, no subject: " .. res.body)
+	tap.ok(not sget(c, "http", "/s").body:find("subject="), "no subject over http")
+	tap.is(sget(c, "https", "/admin/x").status, 403, "a forged subject does not pass a before")
+	local cc = client.new({ timeout = 5, tls = { verify = false, cert = certs .. "client.pem",
+		key = certs .. "client.key" } })
+	res = sget(cc, "https", "/s")
+	tap.ok(res.body:find("subject=/CN=alice", 1, true), "the client certificate subject: " .. res.body)
+	tap.is(sget(cc, "https", "/admin/x").status, 200, "a certificate passes the path before")
+	cc:close()
 	local ures = assert(c:request({ url = "http://both.test/u", unix = dir .. "/front.sock",
 		headers = { { "X-Forwarded-For", "203.0.113.9" } } }))
 	tap.is(ures.body, "both", "a unix socket listener")

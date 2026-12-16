@@ -3,6 +3,11 @@
 -- Reload it with SIGHUP; the worker reads the TLS files again then.
 
 local app = "http://10.0.0.2:8080"
+-- The subject of a verified client certificate, or nil.
+local function subject(req)
+	local t = req.stream_info and req.stream_info.tls
+	return t and t.peer and t.peer.subject
+end
 local isolate = {
 	["Cross-Origin-Opener-Policy"] = "same-origin",
 	["Cross-Origin-Embedder-Policy"] = "require-corp",
@@ -44,6 +49,9 @@ return {
 	-- A name means the acme-client files /etc/ssl/NAME.crt and
 	-- /etc/ssl/private/NAME.key. A pair gives the paths. SNI picks one.
 	certs = { "example.org", { "/etc/ssl/other.crt", "/etc/ssl/private/other.key" } },
+	-- More TLS options for the https listeners. For client certificates,
+	-- client_auth is "optional" or "require", and ca signs the clients.
+	-- tls = { client_auth = "optional", ca = "/etc/ssl/clients.pem" },
 	-- On http, /.well-known/acme-challenge/ of each host: a directory,
 	-- or a URL to proxy to.
 	acme = "/var/www/acme",
@@ -71,6 +79,17 @@ return {
 					return 403, "sign in first\n"
 				end
 			end },
+			-- Pass the client certificate subject. false removes the
+			-- client's own field first, as request_headers runs first.
+			["/admin/*"] = { proxy = app,
+				request_headers = { ["X-Client-Subject"] = false },
+				before = function(req)
+					local s = subject(req)
+					if not s then
+						return 403, "client certificate required\n"
+					end
+					req.headers:set("X-Client-Subject", s)
+				end },
 		},
 		{ host = "mirror.example.org", static = { root = "/var/www/mirror", list = true } },
 		{ host = "*.example.org", status = 404, body = "no such site\n" },

@@ -36,6 +36,15 @@ local function cfg(trust)
 				headers = { ["Strict-Transport-Security"] = "max-age=60" },
 				["/api/*"] = { proxy = { url = "http://up.test:8081/base/", idle = 5 }, strip = true },
 				["/ws"] = { proxy = "unix:/nonexistent/up.sock" },
+				-- A before that refuses on a field and sets one from the request.
+				["/auth/*"] = { request_headers = { ["X-User"] = false }, before = function(req)
+					local c = req.headers:get("cookie")
+					if not c then
+						return 401, "no\n", { ["WWW-Authenticate"] = "Cookie" }
+					end
+					req.headers:set("X-User", c:match("u=([%w]+)") or "-")
+				end },
+				["/auth/open"] = { before = false },
 			},
 			{ host = "files.test", http = "serve", static = { root = base .. "/www", list = true },
 				["/go/*"] = { redirect = "https://{host}/to" },
@@ -121,6 +130,8 @@ local function check_upstream(st)
 		end
 		if ev.type == "head" then
 			assert(not ev.headers:has("x-drop"), "a dropped request field went upstream")
+			local u = (ev.target or ""):find("^/auth/") and ev.headers:get("x-user")
+			assert(not u or u:find("^[%w%-]+$"), "a forged X-User went upstream")
 			-- After a 101 the rest is tunnel data.
 			if ev.upgrade then
 				return
@@ -154,7 +165,8 @@ return function(s)
 	end
 	for _, r in ipairs(redirects) do
 		local u = url.parse(r.loc)
-		assert(u and u.host == r.host, ("redirect leaves the host %q: %q"):format(r.host, r.loc))
+		local host = r.host:gsub("^%[(.*)%]$", "%1")
+		assert(u and u.host == host, ("redirect leaves the host %q: %q"):format(r.host, r.loc))
 	end
 	env.metrics:render()
 end
