@@ -342,6 +342,7 @@ function M.handler(opts)
 			stdout:close()
 			reap(pid)
 			failed("header")
+			res.reason = nil
 			return res:send(502, "the program sent bad fields\n")
 		end
 		local first = table.concat(held)
