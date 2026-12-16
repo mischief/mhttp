@@ -118,6 +118,64 @@ seeds.mhttpx = function()
 	end
 end
 
+-- A byte for the piece sizes, the client bytes, "\0OUT\0", the program
+-- output.
+seeds.cgi = function()
+	local reqs = {
+		"GET /prog/x/y?a=b HTTP/1.1\r\nHost: a\r\nCookie: c=1\r\nX-Long-Name: v\r\n\r\n",
+		"POST /prog HTTP/1.1\r\nHost: a\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\nabc",
+		"HEAD /prog HTTP/1.1\r\nHost: a\r\n\r\n",
+		"GET /prog/%2e%2e/x HTTP/1.0\r\n\r\n",
+	}
+	local outs = {
+		"Content-Type: text/plain\n\nhello",
+		"Status: 404 Gone Away\r\nX-A: 1\r\n\r\nbody",
+		"Location: /elsewhere\n\n",
+		"Status: 204\nContent-Length: 5\n\n",
+		"Status: 200\nTransfer-Encoding: chunked\n\n3\r\nabc\r\n0\r\n\r\n",
+		"no header at all",
+	}
+	for i, r in ipairs(reqs) do
+		for j, o in ipairs(outs) do
+			put("cgi", i .. "-" .. j, string.char((i * 7 + j * 13) % 256) .. r .. "\0OUT\0" .. o)
+		end
+	end
+end
+
+-- Ops of 9 bytes (see fuzz/buf.lua), "\0D\0", the data to read.
+seeds.buf = function()
+	local function op(o, i, j)
+		return string.pack("<Bi4i4", o, i, j)
+	end
+	put("buf", 1, string.pack("<I2", 63) .. op(0, 0, 0) .. op(1, 1, -1) .. op(1, -3, 100)
+		.. op(2, 2, 0) .. op(3, 5, 0) .. op(4, 1, 0) .. op(5, 0, 0) .. op(1, 7, 7)
+		.. "\0D\0" .. ("abcdefgh"):rep(20))
+	put("buf", 2, string.pack("<I2", 4095) .. op(0, 0, 0) .. op(0, 0, 0) .. op(1, 0, 0)
+		.. op(2, 0, 0) .. op(2, 70, 0) .. "\0D\0" .. ("x"):rep(5000))
+end
+
+-- The ClientHello of mhttp.tls, with and without SNI and ALPN. Needs
+-- the C modules: LUA_CPATH=build/?.so.
+seeds.tls = function()
+	local socket = require("posix.sys.socket")
+	local unistd = require("posix.unistd")
+	local posix = require("mhttp.io.posix")
+	local tls = require("mhttp.tls")
+	local clock = require("mhttp.clock")
+	for i, o in ipairs({
+		{ verify = false, host = "a.test" },
+		{ verify = false, host = "127.0.0.1", alpn = { "h2", "http/1.1" } },
+		{ verify = false, host = "x.test", sni = "x.test", alpn = { "http/1.1" } },
+	}) do
+		local a, b = assert(socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0))
+		tls.client(posix.stream(a), o, clock.after(0.2))
+		posix.nonblock(b)
+		put("tls", i, unistd.read(b, 65536) or "")
+		unistd.close(b)
+	end
+	put("tls", "http", "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+end
+
 -- parse: a mode byte (see fuzz/parse.lua), then one message stream.
 seeds.parse = function()
 	for i, s in ipairs(REQ) do

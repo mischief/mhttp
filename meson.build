@@ -26,7 +26,7 @@ if lua_dep.found()
 endif
 
 src = meson.current_source_dir()
-fuzz_targets = ['parse', 'server', 'static', 'client', 'values', 'mhttpx']
+fuzz_targets = ['parse', 'server', 'static', 'client', 'values', 'mhttpx', 'cgi', 'buf', 'tls']
 
 foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router',
             'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
