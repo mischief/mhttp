@@ -14,6 +14,9 @@ bug: the harness aborts. AFL sees the C edges and the Lua lines.
            lists and router paths, with round trips
   mhttpx   the rules, the proxy and the access log line, on client
            and upstream bytes
+  cgi      mhttp.cgi on client bytes and on the output of a program
+  buf      the C buffers of mhttp.sys under ASan, against string.sub
+  tls      the TLS server and the libtls glue on client bytes
 
 Run targets for 10 minutes each (needs afl-clang-fast):
 
