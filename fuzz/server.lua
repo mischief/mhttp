@@ -31,6 +31,8 @@ r:any("/stream/*rest", function(req, res)
 			return
 		end
 		res:write(s)
+		-- It reads ahead into the parser; the next request must survive.
+		req:closed()
 	end
 end)
 r:route("GET", "/inform", function(_, res)

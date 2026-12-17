@@ -56,11 +56,14 @@ s:read(max, deadline)   -- string | nil, "eof" | nil, "timeout" | nil, err
 s:write(buf, deadline)  -- true | nil, err
 s:close()
 s:info()                -- optional: { peer, local, tls = {...} }
+s:closed()              -- optional: true after EOF or a reset, no wait
 ```
 
 A deadline is an absolute `mhttp.clock` time in seconds, or nil. A
 backend that must wait yields whatever its scheduler understands, with
-no tag. A blocking backend never yields.
+no tag. A blocking backend never yields. A read with a deadline that
+has passed must not block: without `s:closed()`, `req:closed()` reads
+that way to see if the client left.
 
 ## Coroutines
 

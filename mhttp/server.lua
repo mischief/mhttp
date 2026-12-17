@@ -203,6 +203,43 @@ function Request:read()
 	end
 end
 
+--[[- Tells whether the client closed the connection, without waiting.
+
+It gives true after EOF or a reset. It reads what the client has sent
+and keeps it for the next request. A client that shuts down only its
+write side also counts as closed. With `read_size` bytes or more not
+read yet, it does not read and gives false. A stream with a `closed`
+method answers for itself.
+@treturn boolean
+]]
+function Request:closed()
+	local c = self.conn
+	if c.gone or c.p.ended then
+		return true
+	end
+	local s = c.s
+	if type(s.closed) == "function" then
+		c.gone = s:closed() and true or nil
+		return c.gone == true
+	end
+	if (c.p.pending_len or 0) + c.p:avail() >= c.srv.read_size then
+		return false
+	end
+	local data, err = s:read(c.srv.read_size, clock.now())
+	if data then
+		c.p:feed(data)
+		c.got = true
+		return false
+	elseif err == "timeout" then
+		return false
+	elseif err == "eof" then
+		c.p:eof()
+	else
+		c.gone = true
+	end
+	return true
+end
+
 --- Reads the whole body into memory.
 -- @tparam[opt] number max sets the limit first, as `set_max_body`
 -- @return string, or nil and an error

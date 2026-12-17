@@ -28,7 +28,7 @@ endif
 src = meson.current_source_dir()
 fuzz_targets = ['parse', 'server', 'static', 'client', 'values', 'mhttpx', 'cgi', 'buf', 'tls']
 
-foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router', 'errors',
+foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router', 'errors', 'closed',
             'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
             'rockspec']
   test(t, lua, args : [files('test' / t + '.lua')],
@@ -37,7 +37,7 @@ foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', '
 endforeach
 
 # The loop tests again on poll(2), where kqueue or epoll is the default.
-foreach t : ['poll', 'pool', 'proxy', 'buf', 'http', 'mhttpx']
+foreach t : ['poll', 'pool', 'proxy', 'buf', 'http', 'mhttpx', 'closed']
   test(t + '-poll', lua, args : [files('test' / t + '.lua')],
        protocol : 'tap', workdir : src, timeout : 120,
        env : ['MHTTP_CPATH=' + meson.project_build_root(), 'MHTTP_POLLER=poll'])
