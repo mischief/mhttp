@@ -77,7 +77,8 @@ function M.new(opts)
 		end
 	end
 
-	-- The task to resume for the running coroutine, or nil outside one.
+	-- The task to resume for the running coroutine, or nil outside one
+	-- or when the main thread drives it.
 	local function task()
 		local co, main = coroutine.running()
 		if main or not coroutine.isyieldable() then

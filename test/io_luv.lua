@@ -230,6 +230,30 @@ run("fd", function()
 	l:close()
 end)
 
+-- An mhttp.coro chain that the main thread drives has no task: its
+-- waits block, as outside a coroutine.
+do
+	local co = coro.create(function()
+		aio.sleep(0.01)
+		local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+		local s = aio.stream(a)
+		local _, err = s:read(16, clock.after(0.01))
+		s:close()
+		unistd.close(b)
+		return err
+	end)
+	local ok, err = coro.resume(co)
+	tap.ok(ok, "main-driven coro: the waits block")
+	tap.is(err, "timeout", "main-driven coro: a read times out")
+end
+
+-- A listen on a given fd that fails closes the fd.
+do
+	local fd = assert(socket.socket(socket.AF_INET, socket.SOCK_DGRAM, 0))
+	tap.ok(not aio.listen(nil, nil, { fd = fd }), "fd: listen on a datagram socket fails")
+	tap.ok(not unistd.close(fd), "fd: the failed listen closed it")
+end
+
 tap.is(#errors, 0, "no task errors")
 for _, e in ipairs(errors) do
 	tap.diag(e)

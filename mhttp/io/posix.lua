@@ -383,7 +383,8 @@ the streams it accepts. `unix`: the path of a unix socket to listen on
 in place of host and port, with `mode` (0660), `uid` and `gid` for the
 socket file. A socket file that no process listens on is replaced.
 `fd`: a bound socket the caller has, such as one from the service
-manager, in place of host and port; the listener owns it.
+manager, in place of host and port. The listener owns it, and an error
+closes it.
 @treturn[1] Listener
 @return[2] nil and the reason
 ]]
@@ -395,6 +396,7 @@ function M.listen(host, port, opts)
 			ok, err = require("mhttp.tls").prepare(opts.tls, "server")
 		end
 		if not ok then
+			unistd.close(opts.fd)
 			return nil, err
 		end
 		M.nonblock(opts.fd)
