@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: ISC
 -- Client bytes into mhttp.server and mhttp.router, in pieces. The
 -- handlers read bodies and trailers and answer in several ways. The
--- output must parse as one response for each request.
+-- output must parse as one response for each request. The high bit of
+-- the first byte picks the server with an error_reply hook.
 local server = require("mhttp.server")
 local router = require("mhttp.router")
 local lib = require("fuzz.lib")
@@ -41,7 +42,7 @@ r:route("GET", "/close", function(_, res)
 	return res:send(200, "bye")
 end)
 
-local srv = server.new({
+local opts = {
 	handler = function(req, res)
 		methods[#methods + 1] = req.method
 		return r:handle(req, res)
@@ -50,7 +51,14 @@ local srv = server.new({
 		error(err, 0)
 	end,
 	drain = 1024,
-})
+}
+local srv = server.new(opts)
+-- The same with an error_reply hook, which gives JSON.
+opts.error_reply = function(e)
+	return ('{"error":%q,"code":%q}'):format(e.message, tostring(e.code)),
+		{ { "Content-Type", "application/json" }, { "X-Status", tostring(e.status) } }
+end
+local srv_hook = server.new(opts)
 
 return function(s)
 	if #s < 1 then
@@ -58,6 +66,7 @@ return function(s)
 	end
 	methods = {}
 	local st = lib.stream(lib.pieces(s:sub(2), s:byte(1)))
-	srv:serve(st)
+	local which = s:byte(1) & 128 == 0 and srv or srv_hook
+	which:serve(st)
 	lib.responses(st:output(), methods)
 end

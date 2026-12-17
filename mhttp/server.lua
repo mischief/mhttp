@@ -51,7 +51,12 @@ Server.__index = Server
 where `max_body` is a hard cap above every per-request limit; the
 fields of `defaults`; `name` for a Server field; `date` false to
 leave out Date; `on_error(err, req)` for handler errors (default: write
-to stderr)
+to stderr); `error_reply(e)` for the body of the replies that the
+server makes: 400, 408, 431, 505 and the others for a request that does
+not parse, and 500 after a handler error. e has `status`, `message`,
+`code`, `info` (the stream info), and `req` and `error` for a 500. It
+returns a body and header fields, or nil for plain text. It sees each
+of these replies, so it can also log them.
 @treturn Server
 ]]
 function M.new(opts)
@@ -66,7 +71,30 @@ function M.new(opts)
 	s.on_error = opts.on_error or function(err)
 		io.stderr:write("mhttp.server: ", tostring(err), "\n")
 	end
+	s.error_reply = opts.error_reply
 	return s
+end
+
+local TEXT = { { "Content-Type", "text/plain; charset=utf-8" } }
+
+-- The body and the fields of an error reply: from error_reply, or plain
+-- text. The server sets the framing fields.
+local function reply_for(srv, e)
+	if srv.error_reply then
+		local ok, body, h = pcall(srv.error_reply, e)
+		if not ok then
+			srv.on_error(body, e.req)
+		elseif type(body) == "string" then
+			local hok, hs = pcall(headers.from, h)
+			if hok then
+				hs:del("content-length")
+				hs:del("transfer-encoding")
+				return body, hs
+			end
+			srv.on_error(hs, e.req)
+		end
+	end
+	return e.message .. "\n", headers.from(TEXT)
 end
 
 --- Asks every connection to close after its current request.
@@ -490,15 +518,34 @@ function Response:hijack()
 end
 
 -- Writes an error response for a request that failed to parse.
-local function error_response(c, err)
+local function error_response(c, err, info)
 	local status = err.status or 400
-	local body = err.message .. "\n"
-	local head = wire.response_head(status, nil, {
-		{ "Content-Type", "text/plain; charset=utf-8" },
-		{ "Content-Length", ("%d"):format(#body) },
-		{ "Connection", "close" },
-	})
+	local e = { status = status, message = err.message, code = err.code, info = info }
+	local body, hs = reply_for(c.srv, e)
+	hs:set("Content-Length", ("%d"):format(#body))
+	hs:set("Connection", "close")
+	local head = wire.response_head(status, nil, hs)
+	if not head then
+		body = err.message .. "\n"
+		head = wire.response_head(status, nil, {
+			TEXT[1],
+			{ "Content-Length", ("%d"):format(#body) },
+			{ "Connection", "close" },
+		})
+	end
 	c:write(head .. body)
+end
+
+-- Sends a 500 for a handler that failed, or sent nothing.
+local function internal_error(res, info, message, herr)
+	local req = res.req
+	local e = { status = 500, message = message, code = "handler", info = info, req = req, error = herr }
+	local body, hs = reply_for(req.conn.srv, e)
+	res.headers = headers.new()
+	if not res:send(500, body, hs) then
+		res.headers = headers.new()
+		res:send(500, message .. "\n", TEXT)
+	end
 end
 
 -- Reads and drops the rest of the request body.
@@ -548,9 +595,9 @@ function Server:serve(stream)
 		end
 		if not ev then
 			if err.status then
-				error_response(c, err)
+				error_response(c, err, info)
 			elseif err.code == "timeout" and c.got then
-				error_response(c, { status = 408, message = "request timeout" })
+				error_response(c, { status = 408, code = "timeout", message = "request timeout" }, info)
 			end
 			break
 		end
@@ -571,15 +618,13 @@ function Server:serve(stream)
 		if not ok then
 			self.on_error(herr, req)
 			if not res.started then
-				res.headers = headers.new()
-				res:send(500, "internal server error\n",
-					{ { "Content-Type", "text/plain; charset=utf-8" } })
+				internal_error(res, info, "internal server error", herr)
 			end
 			c.broken = true
 		elseif not c.hijacked and not res.finished then
 			if not res.started then
 				self.on_error("handler sent no response", req)
-				res:send(500, "no response\n")
+				internal_error(res, info, "no response")
 				c.broken = true
 			else
 				res:finish()
