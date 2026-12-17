@@ -382,11 +382,29 @@ spreads connections between them; `tls`, options for
 the streams it accepts. `unix`: the path of a unix socket to listen on
 in place of host and port, with `mode` (0660), `uid` and `gid` for the
 socket file. A socket file that no process listens on is replaced.
+`fd`: a bound socket the caller has, such as one from the service
+manager, in place of host and port; the listener owns it.
 @treturn[1] Listener
 @return[2] nil and the reason
 ]]
 function M.listen(host, port, opts)
 	opts = opts or {}
+	if opts.fd then
+		local ok, err = socket.listen(opts.fd, opts.backlog or socket.SOMAXCONN)
+		if ok and opts.tls then
+			ok, err = require("mhttp.tls").prepare(opts.tls, "server")
+		end
+		if not ok then
+			return nil, err
+		end
+		M.nonblock(opts.fd)
+		return setmetatable({
+			fd = opts.fd,
+			opts = opts,
+			wait = opts.wait or M.poll_wait,
+			on_close = opts.on_close,
+		}, Listener)
+	end
 	local a
 	if opts.unix then
 		local ok, err = M.clear_unix(opts.unix)

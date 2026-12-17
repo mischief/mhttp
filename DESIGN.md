@@ -24,7 +24,8 @@
 | `mhttpx.*` | the mhttpx program: rules, master and worker | done |
 | `mhttp.io.poll` | built-in poll(2) scheduler, one task per connection | done |
 | `mhttp.io.event` | the `event` loop (libevent or event_pure) | done |
-| `mhttp.io.luv`, `mhttp.io.los` | luv and lua-os streams | planned |
+| `mhttp.io.luv` | the luv loop: a wait hook on luv poll handles | done |
+| `mhttp.io.los` | lua-os streams | planned |
 | `mhttp.client.curl` | libcurl transport, for HTTP/2 | planned |
 | `mhttp.cookie` | RFC 6265bis parse, serialize, jar | planned |
 | forward proxy | CONNECT and absolute-form requests | planned |
@@ -109,7 +110,8 @@ size. The server reads from the socket only when the handler reads.
 strings or `{family, addr, port}` tables. The client passes its
 `resolve` option through. A literal address skips the resolver.
 `mhttp.io.event` has `ares(loop)`, which uses c-ares through the event
-library. Without a resolver, `mhttp.io.posix` calls getaddrinfo, which
+library. `mhttp.io.luv` passes its `resolve`, on uv.getaddrinfo, to its
+`connect`. Without a resolver, `mhttp.io.posix` calls getaddrinfo, which
 blocks.
 
 ## TLS

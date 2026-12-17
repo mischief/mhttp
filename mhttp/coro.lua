@@ -19,6 +19,8 @@ local M = {}
 
 -- The tag of each coroutine made here, by coroutine.
 local tags = setmetatable({}, { __mode = "k" })
+-- The coroutine that last resumed each one made here.
+local parents = setmetatable({}, { __mode = "k" })
 
 local pack, unpack = table.pack, table.unpack
 
@@ -54,6 +56,7 @@ function M.resume(co, ...)
 	if not tag then
 		error("mhttp.coro.resume of a coroutine not made by create", 2)
 	end
+	parents[co] = coroutine.running()
 	local r = pack(coroutine.resume(co, ...))
 	while true do
 		if not r[1] then
@@ -86,6 +89,19 @@ function M.wrap(f)
 		end
 		return unpack(r, 2, r.n)
 	end
+end
+
+--[[- Returns the task that co runs in: the outermost coroutine above co
+through `resume`, or co itself. A scheduler that resumes tasks from a
+callback resumes this one, and the wait passes down to co.
+@tparam thread co
+@treturn thread
+]]
+function M.outer(co)
+	while parents[co] do
+		co = parents[co]
+	end
+	return co
 end
 
 --- Tells the status of co, as coroutine.status.

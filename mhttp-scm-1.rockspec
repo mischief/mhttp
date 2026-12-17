@@ -53,6 +53,7 @@ build = {
     ['mhttp.headers'] = 'mhttp/headers.lua',
     ['mhttp'] = 'mhttp/init.lua',
     ['mhttp.io.event'] = 'mhttp/io/event.lua',
+    ['mhttp.io.luv'] = 'mhttp/io/luv.lua',
     ['mhttp.io.poll'] = 'mhttp/io/poll.lua',
     ['mhttp.io.posix'] = 'mhttp/io/posix.lua',
     ['mhttp.metrics'] = 'mhttp/metrics.lua',
