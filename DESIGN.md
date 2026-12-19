@@ -66,6 +66,12 @@ no tag. A blocking backend never yields. A read with a deadline that
 has passed must not block: without `s:closed()`, `req:closed()` reads
 that way to see if the client left.
 
+A stream takes one write at a time. A write can stop part way to wait,
+and a write from another task at that time mixes its bytes into the
+first. A program that writes from two tasks, such as a handler and a
+keepalive timer, must let one write end before the next starts. Any
+number of tasks may wait on one stream; the backends wake them all.
+
 ## Coroutines
 
 `mhttp.coro` tags its own yields. Its `resume` passes every untagged

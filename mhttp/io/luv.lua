@@ -143,11 +143,12 @@ function M.new(opts)
 		t:close()
 	end
 
-	-- The poll handle of an fd, its waiters by mask, and their timers.
+	-- The poll handle of an fd, its waiters by mask, and the timers
+	-- that no wait uses now.
 	local function handle(s)
 		local h = s.luv
 		if not h then
-			h = { poll = uv.new_poll(s.fd) }
+			h = { poll = uv.new_poll(s.fd), free = {} }
 			s.luv = h
 		end
 		return h
@@ -162,24 +163,30 @@ function M.new(opts)
 		h.poll:start(ev, h.cb)
 	end
 
-	-- Ends the wait of mask with ok and why, and makes its task ready.
-	local function fire(h, mask, ok, why)
-		local w = h[mask]
-		if not w then
-			return
-		end
-		h[mask] = nil
-		local t = h[mask .. "t"]
-		if t then
-			t:stop()
+	-- Ends the wait of w with ok and why, and makes its task ready.
+	local function finish(w, ok, why)
+		if w.t then
+			w.t:stop()
 		end
 		w.done, w.ok, w.why = true, ok, why
 		ready(w.co)
 	end
 
+	-- Ends every wait on mask.
+	local function fire(h, mask, ok, why)
+		local l = h[mask]
+		if not l then
+			return
+		end
+		h[mask] = nil
+		for _, w in ipairs(l) do
+			finish(w, ok, why)
+		end
+	end
+
 	--[[- Parks the running task until fd is ready or the deadline passes.
 	This is the wait hook of the streams that `stream`, `connect` and
-	`listen` make. One task at a time may wait on each of "r" and "w".
+	`listen` make. Readiness wakes every task that waits on the mask.
 	@param s a stream or a listener, with field fd
 	@tparam string mask "r" or "w"
 	@tparam[opt] number deadline from `mhttp.clock`
@@ -197,9 +204,6 @@ function M.new(opts)
 			return nil, "timeout"
 		end
 		local h = handle(s)
-		if h[mask] then
-			return nil, "another task waits on this stream"
-		end
 		if not h.cb then
 			h.cb = function(err, events)
 				for _, m in ipairs({ "r", "w" }) do
@@ -212,18 +216,40 @@ function M.new(opts)
 			end
 		end
 		local w = { co = co }
-		h[mask] = w
+		local l = h[mask]
+		if not l then
+			l = {}
+			h[mask] = l
+		end
+		l[#l + 1] = w
 		update(h)
 		if deadline then
-			local key = mask .. "t"
-			h[key] = h[key] or uv.new_timer()
+			w.t = table.remove(h.free) or uv.new_timer()
 			local ms = math.max(0, math.ceil((deadline - clock.now()) * 1000))
-			h[key]:start(ms, 0, function()
-				fire(h, mask, nil, "timeout")
+			w.t:start(ms, 0, function()
+				local cur = h[mask]
+				for i = 1, cur and #cur or 0 do
+					if cur[i] == w then
+						table.remove(cur, i)
+						break
+					end
+				end
+				if cur and #cur == 0 then
+					h[mask] = nil
+				end
+				finish(w, nil, "timeout")
 				update(h)
 			end)
 		end
 		park(w)
+		if w.t then
+			-- After the stream closes, h is gone: close the timer.
+			if s.luv == h then
+				h.free[#h.free + 1] = w.t
+			elseif not w.t:is_closing() then
+				w.t:close()
+			end
+		end
 		return w.ok, w.why
 	end
 
@@ -236,10 +262,11 @@ function M.new(opts)
 		s.luv = nil
 		fire(h, "r", nil, "closed")
 		fire(h, "w", nil, "closed")
-		for _, k in ipairs({ "poll", "rt", "wt" }) do
-			if h[k] and not h[k]:is_closing() then
-				h[k]:close()
-			end
+		if not h.poll:is_closing() then
+			h.poll:close()
+		end
+		for _, t in ipairs(h.free) do
+			t:close()
 		end
 	end
 

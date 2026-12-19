@@ -230,6 +230,36 @@ run("fd", function()
 	l:close()
 end)
 
+-- Several tasks wait on one fd: a timeout ends only its own wait, and
+-- readiness wakes the rest.
+run("waiters", function()
+	local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+	local s = aio.stream(a)
+	local got = {}
+	local function waiter(name, deadline)
+		aio.spawn(function()
+			got[name] = table.pack(aio.wait(s, "r", deadline))
+		end)
+	end
+	waiter("one")
+	waiter("two")
+	waiter("short", clock.after(0.02))
+	aio.sleep(0.1)
+	tap.is(got.short and got.short[2], "timeout", "waiters: the short wait times out")
+	tap.ok(got.one == nil and got.two == nil, "waiters: the others still wait")
+	unistd.write(b, "x")
+	aio.sleep(0.05)
+	tap.ok(got.one and got.one[1], "waiters: data wakes the first")
+	tap.ok(got.two and got.two[1], "waiters: data wakes the second")
+	unistd.read(a, 1)
+	waiter("closed")
+	aio.sleep(0.01)
+	s:close()
+	aio.sleep(0.01)
+	tap.is(got.closed and got.closed[2], "closed", "waiters: close ends a wait")
+	unistd.close(b)
+end)
+
 -- An mhttp.coro chain that the main thread drives has no task: its
 -- waits block, as outside a coroutine.
 do
