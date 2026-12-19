@@ -151,6 +151,9 @@ function Parser:avail()
 	return #self.buf - self.pos + 1
 end
 
+-- The state functions by state name, filled at the end of the module.
+local STATES = {}
+
 --[[- Returns the next event.
 
 @return an event table, or nil when it needs more bytes, or nil and an
@@ -159,7 +162,7 @@ error. At the end of the stream between messages, the error is `EOF`.
 function Parser:next()
 	self:flush()
 	while true do
-		local ev, err = self["st_" .. self.state](self)
+		local ev, err = STATES[self.state](self)
 		if ev ~= AGAIN then
 			return ev, err
 		end
@@ -259,6 +262,58 @@ local function fields(s, i, max)
 	return h
 end
 
+-- The fields that framing reads. An index of them takes one pass over
+-- the head, in place of a scan of every field for each question.
+local FRAMING = {
+	connection = true, ["content-length"] = true, expect = true,
+	host = true, ["transfer-encoding"] = true, upgrade = true,
+}
+local NONE_FOUND = {}
+local Index = {}
+Index.__index = Index
+Index.tokens = getmetatable(headers.new()).tokens
+Index.has_token = getmetatable(headers.new()).has_token
+
+-- Values by lower-case name, for the names in FRAMING.
+local function index(h)
+	local x = setmetatable({}, Index)
+	for i = 1, h.n do
+		local f = h[i]
+		local k = f[1]
+		if FRAMING[k] then
+			local l = x[k]
+			if l then
+				l[#l + 1] = f[2]
+			else
+				x[k] = { f[2] }
+			end
+		end
+	end
+	return x
+end
+
+-- These take a lower-case name from FRAMING.
+function Index:get_all(name)
+	return rawget(self, name) or NONE_FOUND
+end
+
+function Index:count(name)
+	local l = rawget(self, name)
+	return l and #l or 0
+end
+
+function Index:has(name)
+	return rawget(self, name) ~= nil
+end
+
+function Index:get(name)
+	local l = rawget(self, name)
+	if not l then
+		return nil
+	end
+	return #l == 1 and l[1] or table.concat(l, ", ")
+end
+
 -- Content-Length: every value, in every field, the same digit string.
 local function content_length(vals, max)
 	local first
@@ -311,9 +366,8 @@ local function transfer_codings(h)
 	return list, chunked
 end
 
--- Sets msg.keep_alive from the version and Connection.
-local function persistence(msg)
-	local h = msg.headers
+-- Sets msg.keep_alive from the version and Connection. h is an index.
+local function persistence(msg, h)
 	if h:has_token("connection", "close") then
 		msg.keep_alive = false
 	elseif msg.version == "1.1" then
@@ -375,7 +429,7 @@ end
 
 -- Decides how a request body is framed (RFC 9112 section 6.3).
 function Parser:request_framing(msg)
-	local h = msg.headers
+	local h = index(msg.headers)
 	local nhost = h:count("host")
 	if nhost > 1 or (msg.version == "1.1" and nhost == 0) then
 		return self:fail("host", "need exactly one host field")
@@ -415,7 +469,7 @@ function Parser:request_framing(msg)
 	else
 		msg.framing, msg.length = "none", 0
 	end
-	persistence(msg)
+	persistence(msg, h)
 	local expect = h:get("expect")
 	msg.expect_continue = expect ~= nil and expect:lower() == "100-continue"
 	if h:has("upgrade") and h:has_token("connection", "upgrade") then
@@ -426,9 +480,9 @@ end
 
 -- Decides how a response body is framed (RFC 9112 section 6.3).
 function Parser:response_framing(msg)
-	local h, s = msg.headers, msg.status
+	local h, s = index(msg.headers), msg.status
 	local method = self.methods[1] or "GET"
-	persistence(msg)
+	persistence(msg, h)
 	if s < 200 and s ~= 101 then
 		msg.informational, msg.framing = true, "none"
 		return true
@@ -716,14 +770,21 @@ function Parser:st_chunk_size()
 	if #line > self.lim.max_chunk_line then
 		return self:fail("chunk", "chunk size line too long")
 	end
-	if line:find("[%z\1-\8\10-\31\127]") then
-		return self:fail("chunk", "bad character in chunk size line")
+	-- Most size lines are hex digits alone, with no extension.
+	local hex = line:match("^%x+$") and line
+	if not hex then
+		if line:find("[%z\1-\8\10-\31\127]") then
+			return self:fail("chunk", "bad character in chunk size line")
+		end
+		local ext
+		hex, ext = line:match("^(%x+)(.*)$")
+		if not hex or not chunk_ext(ext) then
+			return self:fail("chunk", "bad chunk size line")
+		end
 	end
-	local hex, ext = line:match("^(%x+)(.*)$")
-	if not hex or not chunk_ext(ext) then
-		return self:fail("chunk", "bad chunk size line")
+	if hex:byte(1) == 48 then
+		hex = hex:gsub("^0+(%x)", "%1")
 	end
-	hex = hex:gsub("^0+(%x)", "%1")
 	if #hex > 13 then
 		return self:fail("body", "chunk too large", 413)
 	end
@@ -814,5 +875,12 @@ function Parser:st_tunnel_done()
 end
 
 M.Parser = Parser
+
+for k, f in pairs(Parser) do
+	local name = k:match("^st_(.+)$")
+	if name then
+		STATES[name] = f
+	end
+end
 
 return M
