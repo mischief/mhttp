@@ -31,6 +31,9 @@ local M = {}
 -- @field write seconds for each write (60)
 -- @field drain unread body bytes to discard to keep a connection (64 KiB)
 -- @field read_size bytes per read (64 KiB)
+-- @field linger seconds to read and drop input after the server ends a
+-- connection, so that the client gets the reply and not a reset (2)
+-- @field linger_size bytes to read and drop in that time (1 MiB)
 -- @field max_body request body bytes; a handler can change it for one
 -- request with `Request:set_max_body` (16 MiB)
 M.defaults = {
@@ -41,6 +44,8 @@ M.defaults = {
 	write = 60,
 	drain = 64 * 1024,
 	read_size = 64 * 1024,
+	linger = 2,
+	linger_size = 1024 * 1024,
 }
 
 local Server = {}
@@ -600,6 +605,26 @@ local function drain(req, max)
 	end
 end
 
+--[[ Closes a connection that the server ends. Input left unread when
+the fd closes makes the kernel send a reset, and the client can lose
+the reply. So end the write side first, and read and drop what the
+client sends until it closes or a limit is hit.
+]]
+local function linger_close(srv, stream)
+	if srv.linger > 0 and type(stream.shutdown) == "function" then
+		stream:shutdown()
+		local deadline, n = clock.after(srv.linger), 0
+		while n <= srv.linger_size do
+			local s = stream:read(srv.read_size, deadline)
+			if not s then
+				break
+			end
+			n = n + #s
+		end
+	end
+	stream:close()
+end
+
 --[[- Serves one connection until it closes. Closes the stream at the
 end, unless the handler took it with `hijack`.
 @param stream an object with `read`, `write` and `close`
@@ -611,6 +636,9 @@ function Server:serve(stream)
 		p = parse.new("request", self.limits),
 	}, Conn)
 	local info = stream.info and stream:info() or nil
+	-- Set when the server ends the connection while the client may
+	-- still send.
+	local linger = false
 	while true do
 		c.got = false
 		local deadline = clock.after(self.idle)
@@ -633,8 +661,10 @@ function Server:serve(stream)
 		if not ev then
 			if err.status then
 				error_response(c, err, info)
+				linger = true
 			elseif err.code == "timeout" and c.got then
 				error_response(c, { status = 408, code = "timeout", message = "request timeout" }, info)
+				linger = true
 			end
 			break
 		end
@@ -671,13 +701,19 @@ function Server:serve(stream)
 			return
 		end
 		if c.broken or res.close or res.tunnel then
+			linger = not res.tunnel
 			break
 		end
 		if not req.done and not drain(req, self.drain) then
+			linger = true
 			break
 		end
 	end
-	stream:close()
+	if linger then
+		linger_close(self, stream)
+	else
+		stream:close()
+	end
 end
 
 M.Request, M.Response = Request, Response
