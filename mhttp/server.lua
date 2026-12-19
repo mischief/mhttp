@@ -82,6 +82,16 @@ end
 
 local TEXT = { { "Content-Type", "text/plain; charset=utf-8" } }
 
+-- Adds the Date and Server fields of every reply, unless hs has them.
+local function stamp(srv, hs)
+	if srv.date and not hs:has("date") then
+		hs:add("Date", date.format())
+	end
+	if srv.name and not hs:has("server") then
+		hs:add("Server", srv.name)
+	end
+end
+
 -- The body and the fields of an error reply: from error_reply, or plain
 -- text. The server sets the framing fields.
 local function reply_for(srv, e)
@@ -399,12 +409,7 @@ function Response:start(status, h)
 			hs:set("Connection", "keep-alive")
 		end
 	end
-	if c.srv.date and not hs:has("date") then
-		hs:add("Date", date.format())
-	end
-	if c.srv.name and not hs:has("server") then
-		hs:add("Server", c.srv.name)
-	end
+	stamp(c.srv, hs)
 	local head, err = wire.response_head(status, self.reason, hs, req.version)
 	if not head then
 		return nil, err
@@ -566,14 +571,15 @@ local function error_response(c, err, info)
 	local body, hs = reply_for(c.srv, e)
 	hs:set("Content-Length", ("%d"):format(#body))
 	hs:set("Connection", "close")
+	stamp(c.srv, hs)
 	local head = wire.response_head(status, nil, hs)
 	if not head then
 		body = err.message .. "\n"
-		head = wire.response_head(status, nil, {
-			TEXT[1],
-			{ "Content-Length", ("%d"):format(#body) },
-			{ "Connection", "close" },
-		})
+		hs = headers.from(TEXT)
+		hs:set("Content-Length", ("%d"):format(#body))
+		hs:set("Connection", "close")
+		stamp(c.srv, hs)
+		head = wire.response_head(status, nil, hs)
 	end
 	c:write(head .. body)
 end

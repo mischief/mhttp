@@ -80,6 +80,13 @@ local res = run({}, "GET / HTTP/2.0\r\nHost: h\r\n\r\n")
 tap.is(res and res.status, 505, "a bad version gives 505")
 tap.is(res and res.headers:get("content-type"), "text/plain; charset=utf-8", "plain text without a hook")
 
+-- The server's own replies carry Date and Server, as handler replies do.
+res = run({ name = "t/1" }, "GET / HTTP/2.0\r\nHost: h\r\n\r\n")
+tap.ok(res and res.headers:get("date"), "505 has a Date")
+tap.is(res and res.headers:get("server"), "t/1", "505 has the Server name")
+res = run({ date = false }, "GET / HTTP/2.0\r\nHost: h\r\n\r\n")
+tap.ok(res and not res.headers:get("date"), "date = false leaves out Date")
+
 -- A request that does not parse.
 res = run({ error_reply = json }, "GET / HTTP/1.1\r\n\r\n")
 tap.is(res and res.status, 400, "no host gives 400")
