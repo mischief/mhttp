@@ -28,7 +28,7 @@ endif
 src = meson.current_source_dir()
 fuzz_targets = ['parse', 'server', 'static', 'client', 'values', 'mhttpx', 'cgi', 'buf', 'tls']
 
-foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router', 'errors', 'closed', 'linger', 'io_luv',
+foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router', 'errors', 'closed', 'linger', 'fields', 'io_luv',
             'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
             'rockspec']
   test(t, lua, args : [files('test' / t + '.lua')],

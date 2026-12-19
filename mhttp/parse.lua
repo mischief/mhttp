@@ -209,9 +209,9 @@ local function field(h, line)
 	return true
 end
 
--- Reads field lines from s, which ends in CRLF. Returns the headers, or
--- nil and the reason.
-local function fields(s, i, max)
+-- Reads field lines from s, line by line. It finds the first error and
+-- its reason.
+local function fields_slow(s, i, max)
 	local h = headers.new()
 	while i <= #s do
 		local e = s:find("\r\n", i, true)
@@ -227,6 +227,34 @@ local function fields(s, i, max)
 			return nil, "too many fields", 431
 		end
 		i = e + 2
+	end
+	return h
+end
+
+-- A whole field line: a token, a colon, OWS, a value with no control
+-- byte but HTAB, and CRLF. A bare CR or LF, a NUL or another control
+-- byte ends the match early, so the line does not match.
+local FIELD = "^([A-Za-z0-9!#$%%&'*+%-.^_`|~]+):[ \t]*([^%z\1-\8\10-\31\127]*)\r\n"
+
+-- Reads field lines from s, which ends in CRLF. Returns the headers, or
+-- nil and the reason. One pattern reads and checks each line. A line
+-- that does not match goes to fields_slow, which finds the error.
+local function fields(s, i, max)
+	local h, start, n = headers.new(), i, #s
+	while i <= n do
+		local _, e, name, value = s:find(FIELD, i)
+		if not e then
+			return fields_slow(s, start, max)
+		end
+		local last = value:byte(-1)
+		if last == 32 or last == 9 then
+			value = value:match("^(.-)[ \t]*$")
+		end
+		h:_add(name, value)
+		if h.n > max then
+			return nil, "too many fields", 431
+		end
+		i = e + 1
 	end
 	return h
 end
