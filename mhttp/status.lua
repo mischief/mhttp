@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: ISC
 
---- Reason phrases for status codes (RFC 9110 section 15).
+--- Reason phrases for status codes (RFC 9110 section 15), with 499
+-- from nginx and 507 from WebDAV (RFC 4918).
 -- @module mhttp.status
 
 local M = {
@@ -45,12 +46,14 @@ local M = {
 	[428] = "Precondition Required",
 	[429] = "Too Many Requests",
 	[431] = "Request Header Fields Too Large",
+	[499] = "Client Closed Request",
 	[500] = "Internal Server Error",
 	[501] = "Not Implemented",
 	[502] = "Bad Gateway",
 	[503] = "Service Unavailable",
 	[504] = "Gateway Timeout",
 	[505] = "HTTP Version Not Supported",
+	[507] = "Insufficient Storage",
 }
 
 return M

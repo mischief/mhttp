@@ -21,6 +21,10 @@ tap.try("response head", function()
 	tap.is(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", "response: default reason")
 	s = wire.response_head(599, nil, {})
 	tap.is(s, "HTTP/1.1 599 \r\n\r\n", "response: unknown code")
+	for code, phrase in pairs({ [499] = "Client Closed Request", [507] = "Insufficient Storage" }) do
+		s = wire.response_head(code, nil, {})
+		tap.is(s, "HTTP/1.1 " .. code .. " " .. phrase .. "\r\n\r\n", "response: " .. code .. " reason")
+	end
 	local evs, err = u.run("response", wire.response_head(204, nil, {}))
 	tap.ok(err == nil and evs[1].status == 204, "response: parses back")
 end)
