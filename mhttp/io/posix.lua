@@ -256,7 +256,7 @@ local function finish_connect(fd, s, deadline)
 	end
 	local soerr = socket.getsockopt(fd, socket.SOL_SOCKET, socket.SO_ERROR)
 	if soerr ~= 0 then
-		return nil, errno.errno(soerr)
+		return nil, (errno.errno(soerr)), soerr
 	end
 	return true
 end
@@ -303,7 +303,8 @@ skips the resolver. `tls`: options for `mhttp.tls.client`; host and sni
 default to host. `unix`: the path of a unix socket to connect to in place
 of host and port.
 @treturn[1] Stream
-@return[2] nil and the reason
+@return[2] nil, the reason, and the errno of the last failed socket
+call, if there was one
 ]]
 function M.connect(host, port, opts)
 	opts = opts or {}
@@ -327,11 +328,11 @@ function M.connect(host, port, opts)
 			return nil, "lookup " .. host .. ": " .. tostring(gerr)
 		end
 	end
-	local last = "no address"
+	local last, lasten = "no address", nil
 	for _, a in ipairs(addrs) do
-		local fd, serr = socket.socket(a.family, socket.SOCK_STREAM, 0)
+		local fd, serr, sen = socket.socket(a.family, socket.SOCK_STREAM, 0)
 		if not fd then
-			last = serr
+			last, lasten = serr, sen
 		else
 			local s = M.stream(fd, opts)
 			if a.family ~= socket.AF_UNIX then
@@ -339,21 +340,21 @@ function M.connect(host, port, opts)
 			end
 			local ok, cerr, en = socket.connect(fd, a)
 			if not ok and en == EINPROGRESS then
-				ok, cerr = finish_connect(fd, s, opts.deadline)
+				ok, cerr, en = finish_connect(fd, s, opts.deadline)
 			end
 			if ok and opts.tls then
 				return M.start_tls(s, host, opts.tls, opts.deadline)
 			elseif ok then
 				return s
 			end
-			last = cerr
+			last, lasten = cerr, en
 			s:close()
 		end
 	end
 	if opts.unix then
-		return nil, ("connect %s: %s"):format(opts.unix, tostring(last))
+		return nil, ("connect %s: %s"):format(opts.unix, tostring(last)), lasten
 	end
-	return nil, ("connect %s:%s: %s"):format(host, port, tostring(last))
+	return nil, ("connect %s:%s: %s"):format(host, port, tostring(last)), lasten
 end
 
 --- Runs a TLS client handshake on s. On an error s is closed.
@@ -386,18 +387,18 @@ socket file. A socket file that no process listens on is replaced.
 manager, in place of host and port. The listener owns it, and an error
 closes it.
 @treturn[1] Listener
-@return[2] nil and the reason
+@return[2] nil, the reason, and the errno if a system call failed
 ]]
 function M.listen(host, port, opts)
 	opts = opts or {}
 	if opts.fd then
-		local ok, err = socket.listen(opts.fd, opts.backlog or socket.SOMAXCONN)
+		local ok, err, en = socket.listen(opts.fd, opts.backlog or socket.SOMAXCONN)
 		if ok and opts.tls then
 			ok, err = require("mhttp.tls").prepare(opts.tls, "server")
 		end
 		if not ok then
 			unistd.close(opts.fd)
-			return nil, err
+			return nil, err, en
 		end
 		M.nonblock(opts.fd)
 		return setmetatable({
@@ -409,9 +410,9 @@ function M.listen(host, port, opts)
 	end
 	local a
 	if opts.unix then
-		local ok, err = M.clear_unix(opts.unix)
+		local ok, err, en = M.clear_unix(opts.unix)
 		if not ok then
-			return nil, err
+			return nil, err, en
 		end
 		a = { family = socket.AF_UNIX, path = opts.unix }
 	else
@@ -424,9 +425,9 @@ function M.listen(host, port, opts)
 		end
 		a = addrs[1]
 	end
-	local fd, err = socket.socket(a.family, socket.SOCK_STREAM, 0)
+	local fd, err, en = socket.socket(a.family, socket.SOCK_STREAM, 0)
 	if not fd then
-		return nil, err
+		return nil, err, en
 	end
 	socket.setsockopt(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 	if opts.reuseport then
@@ -437,16 +438,16 @@ function M.listen(host, port, opts)
 		socket.setsockopt(fd, socket.SOL_SOCKET, M.SO_REUSEPORT, 1)
 	end
 	local ok
-	ok, err = socket.bind(fd, a)
+	ok, err, en = socket.bind(fd, a)
 	if ok and opts.unix then
-		ok, err = M.own_unix(opts.unix, opts)
+		ok, err, en = M.own_unix(opts.unix, opts)
 	end
 	if ok then
-		ok, err = socket.listen(fd, opts.backlog or socket.SOMAXCONN)
+		ok, err, en = socket.listen(fd, opts.backlog or socket.SOMAXCONN)
 	end
 	if not ok then
 		unistd.close(fd)
-		return nil, err
+		return nil, err, en
 	end
 	if opts.tls then
 		local tok, terr = require("mhttp.tls").prepare(opts.tls, "server")
@@ -519,23 +520,23 @@ function M.clear_unix(path)
 			return nil, path .. ": a process listens on it"
 		end
 	end
-	local ok, err = os.remove(path)
+	local ok, err, en = os.remove(path)
 	if not ok then
-		return nil, err
+		return nil, err, en
 	end
 	return true
 end
 
 -- Sets the mode and owner of a new socket file.
 function M.own_unix(path, opts)
-	local ok, err = stat.chmod(path, opts.mode or tonumber("660", 8))
+	local ok, err, en = stat.chmod(path, opts.mode or tonumber("660", 8))
 	if not ok then
-		return nil, err
+		return nil, err, en
 	end
 	if opts.uid or opts.gid then
-		ok, err = unistd.chown(path, opts.uid or -1, opts.gid or -1)
+		ok, err, en = unistd.chown(path, opts.uid or -1, opts.gid or -1)
 		if not ok then
-			return nil, err
+			return nil, err, en
 		end
 	end
 	return true
