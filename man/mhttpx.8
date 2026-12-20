@@ -1,0 +1,216 @@
+.\" SPDX-License-Identifier: ISC
+.Dd December 20, 2026
+.Dt MHTTPX 8
+.Os
+.Sh NAME
+.Nm mhttpx
+.Nd reverse proxy and file server
+.Sh SYNOPSIS
+.Nm mhttpx
+.Op Fl n
+.Op Fl f Ar file
+.Sh DESCRIPTION
+.Nm
+is an HTTP/1.1 reverse proxy and file server.
+A Lua file configures it.
+The file lists sites by host, and rules by path in each site.
+A rule can proxy to an upstream, serve files, run CGI programs, run a
+Lua handler, redirect, or answer with a fixed reply.
+See
+.Xr mhttpx.conf 5 .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f Ar file
+Read the configuration from
+.Ar file .
+The default is
+.Pa /etc/mhttpx.lua .
+.It Fl n
+Check the configuration and exit.
+.Nm
+loads the file, checks each field, and compiles each site.
+It prints
+.Dq configuration OK
+when the file is good.
+.El
+.Pp
+.Nm
+stays in the foreground and writes its messages to standard error.
+.Ss Processes
+.Nm
+runs as two processes.
+The master keeps root.
+It binds every listen address, starts the worker, and starts it again
+if it exits.
+The worker serves all connections on one
+.Xr poll 2
+loop.
+.Pp
+Before the worker drops root, it reads the TLS files, opens the
+handler modules, and checks that it can write each log file.
+Then it changes to the configured user and group.
+On OpenBSD it then calls
+.Xr unveil 2
+and
+.Xr pledge 2
+with what the actions need:
+.Bl -bullet
+.It
+.Ic static
+needs read access to its root.
+.It
+.Ic cgi
+needs read and exec access to its root, and the proc and exec
+promises.
+.It
+A
+.Ic proxy
+to a unix socket, or a unix socket listener, needs the unix promise.
+.It
+A log file needs write and create access to the file.
+.El
+.Pp
+The
+.Ic promises
+and
+.Ic unveil
+fields add to this list, and
+.Ic pledge No = Ic false
+turns it off.
+.Pp
+The master raises the soft limit of open files to the hard limit.
+The default connection limit is half of that, less 32.
+When the worker reaches 90% of the limit, it writes a warning to
+.Xr syslog 3 .
+.Ss Signals
+.Bl -tag -width Ds
+.It Dv SIGHUP
+The master reads the configuration again.
+If the file has an error, the master logs it and keeps the old worker.
+Otherwise it binds the new addresses, keeps the sockets of the
+addresses that did not change, and closes the others.
+Then it starts a new worker, and sends
+.Dv SIGTERM
+to the old one.
+The new worker reads the TLS files again, so a renewed certificate
+takes effect.
+Open connections do not drop.
+.It Dv SIGTERM , SIGINT
+The master sends
+.Dv SIGTERM
+to the worker.
+The worker stops accepting connections, finishes the requests in
+progress, and exits after at most
+.Ic drain
+seconds.
+The master kills a worker that is still running five seconds after
+that, then removes its unix socket files and exits.
+.El
+.Ss Metrics
+A
+.Ic metrics
+listener serves Prometheus metrics at
+.Pa /metrics .
+The worker has these metrics:
+.Bl -tag -width Ds
+.It Va mhttpx_requests_total
+Requests by
+.Va site ,
+.Va scheme
+and
+.Va code ,
+the status class, such as
+.Qq 2xx .
+.It Va mhttpx_response_bytes_total , mhttpx_requests_active
+Response body bytes, and requests in progress, by
+.Va site
+and
+.Va scheme .
+.It Va mhttpx_request_duration_seconds
+A histogram of the time to answer, by
+.Va site
+and
+.Va scheme .
+.It Va mhttpx_connections , mhttpx_connections_max
+Open client connections, and the limit.
+.It Va mhttpx_worker_start_time_seconds
+When the worker started.
+.It Va mhttp_proxy_upstream_errors_total
+Failed upstream requests, by
+.Va upstream
+and
+.Va kind .
+.It Va mhttp_proxy_tunnels , mhttp_proxy_tunnel_bytes_total
+Open tunnels, and the bytes they carry, by
+.Va upstream ,
+and by
+.Va direction .
+.It Va mhttp_cgi_running , mhttp_cgi_failures_total
+CGI programs that run, and CGI requests that failed, by
+.Va reason .
+.El
+.Pp
+The
+.Va site
+label is the first host of the site,
+.Qq default
+or
+.Qq acme .
+The metrics start again from zero when a new worker starts.
+.Pp
+The source tree has a Grafana dashboard in
+.Pa contrib/grafana/mhttpx.json .
+.Sh FILES
+.Bl -tag -width "/etc/rc.d/mhttpx" -compact
+.It Pa /etc/mhttpx.lua
+The default configuration file.
+.It Pa /etc/rc.d/mhttpx
+The
+.Xr rc.d 8
+script on OpenBSD.
+The source tree has it in
+.Pa contrib/openbsd/mhttpx .
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 after
+.Dv SIGTERM ,
+or when
+.Fl n
+finds no error.
+It exits 1 when the configuration has an error or a listen address
+fails, and 64 on a bad option.
+.Sh EXAMPLES
+Check a configuration, then reload the running server:
+.Bd -literal -offset indent
+# mhttpx -n -f /etc/mhttpx.lua && pkill -HUP -f '^lua.*mhttpx: master'
+.Ed
+.Pp
+On OpenBSD:
+.Bd -literal -offset indent
+# install -m 555 contrib/openbsd/mhttpx /etc/rc.d/mhttpx
+# rcctl enable mhttpx
+# rcctl start mhttpx
+# rcctl reload mhttpx
+.Ed
+.Sh SEE ALSO
+.Xr pledge 2 ,
+.Xr unveil 2 ,
+.Xr mhttpx.conf 5 ,
+.Xr mhttpd 8 ,
+.Xr rcctl 8
+.Sh AUTHORS
+.An Nick Owens Aq Mt mischief@offblast.org
+.Sh CAVEATS
+All sites share one worker process.
+A Lua handler that blocks, or runs for a long time without a yield,
+stops every request.
+A task that runs for
+.Ic max_run
+seconds without a yield fails.
+.Pp
+The worker resolves upstream names with
+.Xr getaddrinfo 3 ,
+which blocks the worker.
+Use addresses in proxy URLs.

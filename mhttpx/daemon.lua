@@ -90,6 +90,8 @@ for name in ("user access_log log trust_forwarded drain pledge listen certs tls 
 	.. "max_conns https_port"):gmatch("%S+") do
 	FIELDS[name] = true
 end
+--- The top-level fields of a config.
+M.FIELDS = FIELDS
 
 -- Turns a cert name into the paths acme-client uses.
 local function cert_pair(c)

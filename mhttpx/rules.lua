@@ -51,6 +51,8 @@ local ROUTE = {
 	rewrite = true,
 }
 local SITE = { host = true, http = true, https = true }
+--- The fields of a path, and the fields that only a site has.
+M.ROUTE, M.SITE = ROUTE, SITE
 local ACME = "^/%.well%-known/acme%-challenge/"
 local TEXT = { { "Content-Type", "text/plain; charset=utf-8" } }
 

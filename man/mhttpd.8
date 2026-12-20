@@ -1,0 +1,132 @@
+.\" SPDX-License-Identifier: ISC
+.Dd December 20, 2026
+.Dt MHTTPD 8
+.Os
+.Sh NAME
+.Nm mhttpd
+.Nd serve a directory over HTTP
+.Sh SYNOPSIS
+.Nm mhttpd
+.Op Fl lq
+.Op Fl a Ar addr
+.Op Fl C Ar prefix
+.Op Fl c Ar dir
+.Op Fl M Ar addr : Ns Ar port
+.Op Fl p Ar port
+.Op Fl -cert Ar file Fl -key Ar file
+.Op Ar dir
+.Sh DESCRIPTION
+.Nm
+serves the files in
+.Ar dir ,
+and can also run CGI programs.
+The default
+.Ar dir
+is the current directory.
+.Nm
+runs in the foreground in one process, and serves many connections at
+once.
+It is for development and small sites.
+For a server with many sites, TLS per host and privilege separation,
+use
+.Xr mhttpx 8 .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a Ar addr
+Listen on
+.Ar addr .
+The default is 127.0.0.1.
+Use
+.Qq ::
+or 0.0.0.0 to accept connections from other hosts.
+.It Fl C Ar prefix
+The path prefix of the CGI programs.
+The default is
+.Pa /cgi-bin .
+.It Fl c Ar dir
+Run CGI programs from
+.Ar dir .
+A request for
+.Ar prefix Ns Pa /name
+runs the executable file
+.Ar dir Ns Pa /name .
+The rest of the path is PATH_INFO.
+.It Fl -cert Ar file , Fl -key Ar file
+Serve HTTPS with the certificate and the key in these PEM files.
+Give both.
+.It Fl l
+List a directory that has no
+.Pa index.html .
+.It Fl M Ar addr : Ns Ar port
+Serve Prometheus metrics at
+.Pa /metrics
+on this address.
+Put an IPv6 address in brackets, for example
+.Li [::1]:9100 .
+.It Fl p Ar port
+Listen on
+.Ar port .
+The default is 8000.
+Port 0 picks a free port, and
+.Nm
+prints it.
+.It Fl q
+Do not write an access log.
+.El
+.Pp
+.Nm
+answers GET and HEAD for files, with ETag, Last-Modified, conditional
+requests and single byte ranges.
+It serves
+.Pa index.html
+for a directory.
+It refuses a path with a
+.Qq \&.
+or
+.Qq ..
+segment, a dot file, and a symbolic link that leads out of
+.Ar dir .
+.Pp
+At start,
+.Nm
+prints the URL it serves on standard error.
+The access log also goes to standard error, one line for each request:
+.Bd -literal -offset indent
+client method target status duration
+.Ed
+.Pp
+The metrics are
+.Va mhttpd_requests_total
+by status class,
+.Va mhttpd_response_bytes_total ,
+.Va mhttpd_requests_active
+and the histogram
+.Va mhttpd_request_duration_seconds .
+With
+.Fl c ,
+there are also
+.Va mhttp_cgi_running
+and
+.Va mhttp_cgi_failures_total .
+.Sh EXIT STATUS
+.Nm
+exits 1 when it cannot listen, and 64 on a bad option.
+.Sh EXAMPLES
+Serve the current directory at http://127.0.0.1:8000/:
+.Dl $ mhttpd
+.Pp
+Serve a site on all addresses, with CGI programs and directory lists:
+.Dl $ mhttpd -l -a :: -p 8080 -c ./cgi-bin ./htdocs
+.Pp
+Serve HTTPS with a test certificate:
+.Bd -literal -offset indent
+$ openssl req -x509 -newkey ed25519 -nodes -subj /CN=localhost \e
+    -keyout key.pem -out cert.pem
+$ mhttpd -p 8443 --cert cert.pem --key key.pem
+.Ed
+.Sh SEE ALSO
+.Xr mhttpx.conf 5 ,
+.Xr mhttpx 8
+.Sh AUTHORS
+.An Nick Owens Aq Mt mischief@offblast.org

@@ -1,0 +1,807 @@
+.\" SPDX-License-Identifier: ISC
+.Dd December 20, 2026
+.Dt MHTTPX.CONF 5
+.Os
+.Sh NAME
+.Nm mhttpx.conf
+.Nd mhttpx configuration file
+.Sh DESCRIPTION
+.Xr mhttpx 8
+reads its configuration from
+.Pa /etc/mhttpx.lua ,
+or from the file that
+.Fl f
+names.
+The file is a Lua 5.4 chunk that returns a table.
+The master loads it as root at start and again on
+.Dv SIGHUP .
+The chunk has the full Lua library, so it can use local variables,
+functions and
+.Ic require .
+.Pp
+An unknown field is an error.
+The master checks the whole file, and compiles every site, before it
+starts a worker.
+On a reload, a file with an error leaves the old worker in place.
+.Ic mhttpx Fl n
+checks a file and exits.
+.Pp
+The configuration has these parts:
+.Bl -tag -width "Access log"
+.It Sx Global options
+Users, limits, timeouts and privileges.
+.It Sx Listeners
+The addresses for http, https and metrics.
+.It Sx TLS
+Certificates for https, and options for https upstreams.
+.It Sx Sites
+Groups of rules, picked by the Host field.
+.It Sx Paths
+Rules in a site, picked by the request path.
+.It Sx Actions
+What answers a request: a proxy, files, CGI, a Lua handler, a redirect
+or a fixed reply.
+.It Sx Access log
+Where request lines go, and their format.
+.El
+.Ss Global options
+.Bl -tag -width Ds
+.It Ic user Ar name
+The user the worker runs as.
+The default is
+.Dq nobody .
+The master stays root.
+.It Ic drain Ar seconds
+How long an old worker can finish its requests after a reload or
+.Dv SIGTERM .
+The master kills it with
+.Dv SIGKILL
+five seconds after that.
+The default is 30.
+.It Ic max_conns Ar number
+The maximum number of open client connections for all listeners.
+The default is half the soft limit of open files, less 32, and at
+least 8.
+The master raises the soft limit to the hard limit first.
+A proxied connection uses two files.
+.It Ic max_body Ar bytes
+The maximum request body size.
+The default is no limit.
+.It Ic idle Ar seconds
+How long to wait for the first byte of a request.
+The default is 60.
+.It Ic head Ar seconds
+How long to read a request head after it starts.
+The default is 30.
+.It Ic body Ar seconds
+How long to wait for each read of a request body.
+The default is 60.
+.It Ic write Ar seconds
+How long to wait for each write to a client.
+The default is 60.
+.It Ic max_run Ar seconds
+How long one task can run without a yield.
+A task that runs longer fails, and its traceback goes to the log.
+This stops one stuck request from stopping the worker.
+The default is 10.
+.It Ic backlog Ar number
+The listen backlog of each socket.
+The default is
+.Dv SOMAXCONN .
+.It Ic server_name Ar string
+The value of the Server field in each response.
+The default is no Server field.
+.It Ic trust_forwarded Ar list | Ic true
+The peers that may give the client address in X-Forwarded-For.
+Each entry is an address, or
+.Dq unix
+for a peer on a unix socket.
+For a trusted peer, the client address is the last entry of
+X-Forwarded-For.
+.Ic true
+trusts every peer.
+The default is to trust no peer.
+.It Ic upstream_idle Ar seconds
+How long an idle upstream connection stays in the pool.
+The default is 60.
+.It Ic connect_timeout Ar seconds
+How long to wait for a connection to an upstream.
+The default is 10.
+.It Ic pledge Ic false
+Do not call
+.Xr pledge 2
+or
+.Xr unveil 2
+in the worker.
+On OpenBSD the worker pledges and unveils what the actions need by
+default.
+Other systems ignore this field.
+.It Ic promises Ar string
+More
+.Xr pledge 2
+promises for the worker, separated by spaces.
+Use this for a handler that needs more than the actions, for example
+.Qq wpath cpath flock .
+.It Ic unveil Ar table
+More paths to
+.Xr unveil 2
+in the worker.
+A key is a path and a value is its permissions, for example
+.Dl unveil = { [\(dq/var/db/app\(dq] = \(dqrwc\(dq }
+.It Ic access_log Ar destination
+Where request lines go:
+.Qq -
+for standard output,
+.Qq syslog ,
+or an absolute file path.
+The default is standard output.
+See
+.Sx Access log .
+.It Ic log Ar value
+The default log setting for all sites.
+See
+.Sx Access log .
+.It Ic https_port Ar port
+The port in the Location field of a redirect from http to https.
+The default is the port of the first https listener.
+The Location has no port when it is 443.
+.It Ic acme Ar directory | url
+Serves ACME HTTP-01 challenges on the http listeners, for every host.
+A request for a path under
+.Pa /.well-known/acme-challenge/
+goes here before the site lookup.
+A directory serves the files in it, without the path prefix; give the
+directory that
+.Xr acme-client 1
+writes to.
+A URL that starts with
+.Qq http://
+or
+.Qq https://
+proxies the request there.
+.It Ic default Ar status | url | site
+What answers a request for a host that no site has.
+A number answers with that status.
+A string proxies to that URL.
+A table is a site with no
+.Ic host .
+The default is status 421.
+.It Ic listen Ar table
+See
+.Sx Listeners .
+.It Ic certs Ar list
+See
+.Sx TLS .
+.It Ic tls Ar table
+See
+.Sx TLS .
+.It Ic upstream_tls Ar table
+See
+.Sx TLS .
+.It Ic sites Ar list
+See
+.Sx Sites .
+.El
+.Ss Listeners
+.Ic listen
+is a table with these keys.
+Each value is one address or a list of addresses.
+At least one http or https address is necessary.
+.Bl -tag -width Ds
+.It Ic http
+Plain HTTP.
+.It Ic https
+HTTP over TLS.
+.It Ic metrics
+Prometheus metrics at
+.Pa /metrics .
+It has its own connection limit of 16, so a scrape works when the
+other listeners are full.
+Bind it to an address that only the scraper can reach.
+.El
+.Pp
+An address has one of these forms:
+.Bl -tag -width Ds
+.It Ar addr Ns Li \&: Ns Ar port
+An IPv4 address or a name.
+An empty
+.Ar addr ,
+or
+.Qq * ,
+means 0.0.0.0.
+.It Li \&[ Ns Ar addr Ns Li \&]: Ns Ar port
+An IPv6 address.
+.It Ar port
+0.0.0.0 and the port.
+.It unix: Ns Ar path
+A unix socket.
+The socket file has mode 0660 and the owner and group of
+.Ic user .
+.El
+.Pp
+For a unix socket, a table can change the socket file:
+.Bd -literal -offset indent
+{ "unix:/var/www/run/apps.sock",
+  mode = "0660", owner = "www", group = "_mhttpx" }
+.Ed
+.Pp
+On a reload, the master keeps the sockets of addresses that do not
+change.
+It closes the others, and removes their socket files.
+.Ss TLS
+The https listeners need at least one certificate.
+.Bl -tag -width Ds
+.It Ic certs Ar list
+The certificates and keys.
+A string
+.Ar name
+means
+.Pa /etc/ssl/ Ns Ar name Ns Pa .crt
+and
+.Pa /etc/ssl/private/ Ns Ar name Ns Pa .key ,
+the files that
+.Xr acme-client 1
+writes.
+A table
+.Brq Ar cert , key
+gives the two paths.
+The SNI name of the client picks a certificate.
+The first certificate answers when no name matches.
+.It Ic tls Ar table
+More
+.Sy mhttp.tls
+options for the https listeners:
+.Bl -tag -width Ds
+.It Ic cert , Ic key
+One certificate and key, in place of
+.Ic certs .
+.It Ic certs
+More certificates, as for the top-level
+.Ic certs .
+.It Ic client_auth
+.Qq none ,
+.Qq optional
+or
+.Qq require .
+A verified client certificate is in
+.Va req.stream_info.tls.peer .
+.It Ic ca , Ic ca_dir
+A CA file, or a hashed directory, that signs the client certificates.
+.It Ic alpn
+A list of protocol names.
+.El
+.It Ic upstream_tls Ar table
+TLS options for https upstreams:
+.Ic ca ,
+.Ic ca_dir ,
+.Ic cert ,
+.Ic key
+and
+.Ic verify .
+Without
+.Ic ca
+or
+.Ic ca_dir ,
+the worker uses the system CA file.
+.El
+.Pp
+The worker reads the TLS files before it drops root.
+A reload reads them again, so a new certificate takes effect after
+.Dv SIGHUP .
+.Ss Sites
+.Ic sites
+is a list of site tables.
+Each site has a
+.Ic host .
+.Ic sites
+can also be a table keyed by host name.
+.Pp
+The worker finds the site from the Host field of the request.
+It removes the port and a trailing dot, and ignores case.
+An exact name wins over a name with
+.Qq * .
+In a name,
+.Qq *
+matches any text, so
+.Qq *.example.org
+matches
+.Qq www.example.org
+but not
+.Qq example.org .
+When two wildcard names match, the more specific one wins, as for
+.Sx Paths .
+A name in two sites is an error.
+.Pp
+A site has these fields, and the fields of a path.
+The path fields of the site itself apply to each request of the site.
+.Bl -tag -width Ds
+.It Ic host Ar name | list
+The host names of the site.
+The first name is the site label in the metrics.
+.It Ic https Ic false
+Do not serve the site on the https listeners.
+.It Ic http Ar mode
+What the site does on the http listeners:
+.Bl -tag -width "redirect"
+.It Qq redirect
+Answer 301 with the same host and target on https.
+A request with no Host field gets 400.
+This is the default when the site is on https.
+.It Qq serve
+Serve the site.
+This is the default when the site is not on https.
+.It Ic false
+Do not serve the site on http.
+.El
+.El
+.Pp
+A request for a site that a listener does not serve goes to
+.Ic default .
+When there are https listeners,
+.Ic default
+also redirects from http to https, unless it is a table that sets
+.Ic http .
+.Ss Paths
+In a site, a key that starts with
+.Qq /
+is a path pattern, and its value is a table of path fields.
+A pattern matches the whole request path, without the query.
+The path is as the client sent it, so it is percent-encoded.
+In a pattern,
+.Qq *
+matches any text, and
+.Qq /
+too.
+.Pp
+The patterns of a site sort from the least to the most specific:
+.Bl -enum -compact
+.It
+A pattern without
+.Qq *
+is more specific than a pattern with one.
+.It
+Then, a longer text before the first
+.Qq *
+is more specific.
+.It
+Then, more text outside the
+.Qq *
+characters is more specific.
+.El
+.Pp
+So the order of the paths in the file does not matter.
+For a request, the worker takes the site and each pattern that
+matches, from the least to the most specific.
+The most specific of them that has an action answers.
+With no action, the reply is 404.
+Fields other than the action add up, as each field tells.
+.Pp
+The path fields are:
+.Bl -tag -width Ds
+.It Ic proxy , static , cgi , handler , redirect , status , body
+The action.
+One path can have one action at most.
+See
+.Sx Actions .
+.It Ic headers Ar table
+Response header fields.
+A string value sets the field.
+.Ic false
+removes it.
+The tables add up from the least to the most specific path, and they
+apply after the action sets its fields.
+.It Ic request_headers Ar table
+Request header fields, as for
+.Ic headers .
+They apply before
+.Ic before
+runs, so a
+.Ic false
+removes a field that the client sent before a
+.Ic before
+sets it.
+.It Ic before Ar function | Ic false
+A
+.Fn before req
+that runs before the action.
+It returns nil to continue.
+It returns a status, an optional body and optional header fields to
+answer the request.
+It can change
+.Va req ,
+for example its header fields, and the action sees the changes.
+The functions run from the site to the most specific path.
+.Ic false
+removes the ones from less specific paths.
+.It Ic strip Ar prefix | Ic true
+Removes a prefix from the path that
+.Ic static ,
+.Ic cgi
+and
+.Ic handler
+see.
+.Ic true
+removes the text of the pattern before the first
+.Qq * .
+The strip of the path that has the action applies.
+A handler sees the rest in
+.Va req.route_path ,
+and the prefix in
+.Va req.base .
+A proxy sends the whole path, unless a
+.Ic rewrite
+applies.
+.It Ic rewrite Ar value | Ic false
+Sets the path that the action sees, after the
+.Ic before
+functions run.
+The query stays.
+The most specific rewrite applies, and
+.Ic false
+removes one from a less specific path.
+The value can be:
+.Bl -tag -width Ds
+.It Ar path
+A percent-encoded path.
+It replaces the request path.
+With
+.Ic strip ,
+it goes in front of the rest of the path after the prefix.
+.It Brq Ar pattern , replacement
+A Lua
+.Fn string.gsub
+on the path, one time.
+A path that does not match does not change.
+.It Ar function
+A
+.Fn rewrite req
+that returns the new path, or nil to keep the path.
+.Ic strip
+does not change the result.
+.El
+.Pp
+The access log shows the original target.
+.It Ic log Ar value
+The log setting for the path.
+The most specific one applies.
+See
+.Sx Access log .
+.El
+.Ss Actions
+.Bl -tag -width Ds
+.It Ic proxy Ar url | table
+Sends the request to an upstream server, and streams both bodies.
+The URL is
+.Qq http:// Ns Ar host Ns Op : Ns Ar port ,
+.Qq https:// Ns Ar host Ns Op : Ns Ar port ,
+or
+.Qq unix: Ns Ar path
+for http over a unix socket.
+A URL cannot have a path; use
+.Ic rewrite .
+The proxy keeps the Host field, removes the hop-by-hop fields, and
+adds X-Forwarded-For and X-Forwarded-Proto.
+An Upgrade request, such as a WebSocket, becomes a tunnel when the
+upstream answers 101.
+A table has these fields:
+.Bl -tag -width Ds
+.It Ic url
+The URL.
+.It Ic idle
+Seconds with no data before a tunnel closes.
+The default is 300.
+.El
+.It Ic static Ar directory | table
+Serves files.
+It answers GET and HEAD, with ETag, Last-Modified, conditional
+requests and single byte ranges.
+It refuses a path with a
+.Qq \&.
+or
+.Qq ..
+segment, or a dot file.
+A table has these fields:
+.Bl -tag -width Ds
+.It Ic root
+The directory.
+.It Ic index
+A list of file names to try for a directory.
+The default is
+.Brq Qq index.html .
+.Ic false
+tries none.
+.It Ic list
+.Ic true
+lists a directory that has no index file.
+.It Ic hidden
+.Ic true
+serves dot files.
+.It Ic follow_links
+.Ic true
+follows symbolic links that lead out of
+.Ic root .
+.It Ic types
+A table from file name suffix to media type.
+It adds to the built-in table.
+.It Ic default_type
+The media type for an unknown suffix.
+The default is
+.Qq application/octet-stream .
+.It Ic cache
+A Cache-Control value.
+.It Ic gzip
+.Ic true
+sends
+.Ar name Ns .gz
+in place of
+.Ar name
+when it exists and the client accepts gzip.
+.El
+.It Ic cgi Ar directory | table
+Runs CGI/1.1 programs.
+The request path picks an executable file in the directory, and the
+rest of the path is PATH_INFO.
+The program gets only the CGI variables and PATH.
+A table has these fields:
+.Bl -tag -width Ds
+.It Ic root
+The directory of programs.
+.It Ic script
+One program for every request, in place of
+.Ic root .
+The whole path is PATH_INFO.
+.It Ic prefix
+Text in front of the path in SCRIPT_NAME.
+.It Ic env
+A table of more variables.
+.It Ic path
+The PATH variable.
+The default is
+.Pa /usr/bin:/bin:/usr/local/bin .
+.It Ic timeout
+Seconds with no output before the program is killed.
+The default is 60.
+.It Ic max_head
+The maximum size of the program's header, in bytes.
+The default is 16 KiB.
+.It Ic max_hold
+The maximum output, in bytes, to hold while the request body comes in.
+The default is 8 MiB.
+.El
+.It Ic handler Ar function | module | table
+A Lua
+.Fn handler req res
+that runs in the worker, as for
+.Sy mhttp.server .
+A string is a module name.
+A table
+.Brq Ic module No = Ar name , ...
+gives the module the table as
+.Va env.config .
+The worker loads the module as root, before it drops privileges.
+The module returns a handler, or a table whose
+.Fn new env
+returns one.
+.Va env
+has these fields:
+.Bl -tag -width "connect"
+.It Va config
+The table, or an empty table.
+.It Va spawn
+.Fn spawn fn
+starts a task on the worker loop.
+.It Va sleep
+.Fn sleep seconds
+waits without blocking the loop.
+.It Va stream
+.Fn stream fd
+makes a stream for a file descriptor.
+.It Va connect
+.Fn connect host port opts
+opens a stream.
+.It Va client
+The
+.Sy mhttp.client that the proxies use.
+.It Va log
+.Fn log format ...
+writes to the error log.
+.It Va metrics
+The metrics registry of the worker.
+.El
+.Pp
+All sites share one worker, so a handler that blocks stops all
+requests.
+Use the
+.Va env
+functions for I/O.
+.It Ic redirect Ar url | table
+Answers with a redirect.
+In the URL,
+.Brq host ,
+.Brq path ,
+.Brq target
+and
+.Brq query
+change to the parts of the request.
+.Brq query
+includes the
+.Qq \&? ,
+or is empty.
+A table has these fields:
+.Bl -tag -width Ds
+.It Ic to
+The URL.
+.It Ic status
+The status.
+The default is 301.
+.El
+.It Ic status Ar number
+Answers with the status.
+The default with only
+.Ic body
+is 200.
+.It Ic body Ar string
+The body for
+.Ic status ,
+as
+.Qq text/plain; charset=utf-8 .
+.El
+.Ss Access log
+The worker writes one line for each request.
+.Ic log
+picks what happens.
+The value on the most specific path applies, then the site, then the
+top-level
+.Ic log .
+.Bl -tag -width Ds
+.It Ic true
+Write to
+.Ic access_log .
+This is the default.
+.It Ic false
+Write nothing.
+.It Ar destination
+Write to
+.Qq - ,
+.Qq syslog ,
+or a file path, in place of
+.Ic access_log .
+.It Ar function
+Call
+.Fn f e
+with a table, and write the string it returns to
+.Ic access_log .
+Nil writes nothing.
+.El
+.Pp
+The default line is
+.Bd -literal -offset indent
+time client host "method target HTTP/version" status bytes duration
+.Ed
+.Pp
+The table
+.Va e
+has these fields:
+.Va time ,
+.Va client ,
+.Va host ,
+.Va method ,
+.Va target ,
+.Va path ,
+.Va rewrite ,
+.Va version ,
+.Va status ,
+.Va bytes ,
+.Va duration ,
+.Va site ,
+.Va request
+and
+.Va response .
+.Va target
+and
+.Va path
+are what the client sent.
+.Va rewrite
+is the target after a
+.Ic rewrite ,
+or nil.
+.Va request
+and
+.Va response
+are the header fields.
+.Pp
+The worker opens a log file for each line, as
+.Ic user ,
+so a program such as
+.Xr newsyslog 8
+can rotate it.
+The directory must let
+.Ic user
+write.
+.Sh FILES
+.Bl -tag -width "/etc/ssl/private/NAME.key" -compact
+.It Pa /etc/mhttpx.lua
+The default configuration file.
+.It Pa /etc/ssl/ Ns Ar name Ns Pa .crt
+A certificate that
+.Ic certs
+names.
+.It Pa /etc/ssl/private/ Ns Ar name Ns Pa .key
+Its key.
+.El
+.Sh EXAMPLES
+Serve a site on https, redirect http to https, and serve ACME
+challenges:
+.Bd -literal -offset indent
+return {
+	user = "_mhttpx",
+	access_log = "/var/log/mhttpx/access.log",
+	listen = {
+		http = { "0.0.0.0:80", "[::]:80" },
+		https = { "0.0.0.0:443", "[::]:443" },
+		metrics = "127.0.0.1:9180",
+	},
+	certs = { "example.org" },
+	acme = "/var/www/acme",
+	sites = {
+		{ host = { "example.org", "www.example.org" },
+		  static = "/var/www/htdocs",
+		  ["/api/*"] = { proxy = "http://10.0.0.2:8080" },
+		  ["/cgi-bin/*"] = { cgi = "/var/www/cgi-bin",
+		      strip = true },
+		  ["/old"] = { redirect = "https://{host}/new" },
+		  ["/health"] = { status = 200, body = "ok\en",
+		      log = false },
+		},
+	},
+}
+.Ed
+.Pp
+Proxy
+.Pa /movies/a.mkv
+to
+.Pa /media/video/a.mkv
+on the upstream:
+.Bd -literal -offset indent
+["/movies/*"] = { proxy = app, strip = true,
+    rewrite = "/media/video" },
+.Ed
+.Pp
+Refuse a request without a session cookie:
+.Bd -literal -offset indent
+["/api/export/*"] = { before = function(req)
+	local c = req.headers:get("cookie") or ""
+	if not c:find("session=", 1, true) then
+		return 403, "sign in first\en"
+	end
+end },
+.Ed
+.Pp
+Pass the subject of a client certificate to the upstream.
+The
+.Ic false
+removes the field that the client sent:
+.Bd -literal -offset indent
+["/admin/*"] = { proxy = app,
+	request_headers = { ["X-Client-Subject"] = false },
+	before = function(req)
+		local t = req.stream_info and req.stream_info.tls
+		local s = t and t.peer and t.peer.subject
+		if not s then
+			return 403, "client certificate required\en"
+		end
+		req.headers:set("X-Client-Subject", s)
+	end },
+.Ed
+.Pp
+The source tree has a longer example in
+.Pa mhttpx.conf.example .
+.Sh SEE ALSO
+.Xr acme-client 1 ,
+.Xr pledge 2 ,
+.Xr unveil 2 ,
+.Xr mhttpd 8 ,
+.Xr mhttpx 8 ,
+.Xr newsyslog 8
+.Sh AUTHORS
+.An Nick Owens Aq Mt mischief@offblast.org
