@@ -84,8 +84,14 @@ end
 local head = wire.response_head(200, nil, { ["Content-Length"] = 2 })
 ```
 
-See `DESIGN.md` for the layers and the plans for the server, the
-client, TLS, proxies and cookies.
+## Documentation
+
+- `doc/guide.md`: handlers, routing, bodies, the client, I/O backends
+  and TLS.
+- `man/mhttpd.8`, `man/mhttpx.8` and `man/mhttpx.conf.5`: the programs
+  and the mhttpx config. Read one with `man ./man/mhttpx.conf.5`.
+- `DESIGN.md`: the layers, the stream contract, and the plans for
+  proxies and cookies.
 
 ## Build and test
 

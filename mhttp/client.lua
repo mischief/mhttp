@@ -4,7 +4,7 @@
 
 A connector makes streams: `connect(host, port, opts)`, where opts has
 `deadline`, `resolve` and, for https, `tls` (see DESIGN.md). The default is
-`mhttp.io.posix.connect`, which has no TLS.
+`mhttp.io.posix.connect`, which blocks the process while it waits.
 
 Errors are `{kind, message}`. kind is "url", "connect", "timeout",
 "io", "protocol", "body" or "redirect".
