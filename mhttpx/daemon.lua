@@ -209,6 +209,8 @@ writes to cfg.access_log, false writes nothing, and a destination
 writes there. A destination is "-" for stdout, "syslog", or a path that
 is opened and appended for each line, so that the file can be rotated.
 A function gets the entry and returns a line for cfg.access_log, or nil.
+The entry has the target and path from the client. After a rewrite,
+`rewrite` is the target that the action saw.
 ]]
 function M.logger(cfg)
 	local default = cfg.access_log or "-"
@@ -251,8 +253,10 @@ function M.logger(cfg)
 		end
 		local e = {
 			time = os.time(), client = req.client or req.peer and req.peer.addr,
-			host = req.headers:get("host"), method = req.method, target = req.target,
-			path = req.path, version = req.version or "1.1", status = res.status or 0,
+			host = req.headers:get("host"), method = req.method,
+			target = req.original_target or req.target, path = req.original_path or req.path,
+			rewrite = req.original_target and req.target,
+			version = req.version or "1.1", status = res.status or 0,
 			bytes = res.bytes or 0, duration = clock.now() - t0,
 			site = req.site and req.site.name, request = req.headers, response = res.headers,
 		}

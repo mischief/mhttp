@@ -15,6 +15,20 @@ may change req, such as its header fields; the action sees the changes.
 They add up like headers and run from the site to the most specific
 path. `before = false` drops the ones above.
 
+A `rewrite` sets the path that the action sees, after the befores. The
+query string stays. The most specific rewrite applies, and
+`rewrite = false` drops one from above. It can be:
+
+- a percent-encoded path. It replaces the request path. With `strip`,
+  it goes in front of the rest of the path after the prefix.
+- `{ pattern, replacement }` for `string.gsub` on the path. A path that
+  does not match stays.
+- `function(req)` that returns the new path, or nil to keep the path.
+  strip has no effect on the result.
+
+The access log shows the original target. A proxy URL cannot have a
+path: use rewrite.
+
 In a pattern, `*` stands for any run of characters, "/" included.
 
 @module mhttpx.rules
@@ -34,6 +48,7 @@ local ROUTE = {
 	proxy = true, static = true, cgi = true, handler = true, redirect = true, status = true,
 	body = true,
 	headers = true, request_headers = true, strip = true, log = true, before = true,
+	rewrite = true,
 }
 local SITE = { host = true, http = true, https = true }
 local ACME = "^/%.well%-known/acme%-challenge/"
@@ -216,6 +231,9 @@ local function action(r, env)
 		assert(type(p.url) == "string" and (p.url:find("^https?://") or p.url:find("^unix:/")),
 			"proxy needs an http, https or unix:/ URL")
 		local up = p.url:gsub("/+$", "")
+		if not up:find("^unix:") and up:find("^https?://[^/]+/") then
+			error("a proxy URL cannot have a path; use rewrite", 0)
+		end
 		return proxy.handler({
 			upstream = function()
 				return up
@@ -286,6 +304,12 @@ local function route(r, env, where, pattern)
 	if r.before ~= nil and r.before ~= false and type(r.before) ~= "function" then
 		error(where .. ": before must be a function or false", 0)
 	end
+	local rw = r.rewrite
+	if not (rw == nil or rw == false or type(rw) == "function"
+		or type(rw) == "string" and rw:sub(1, 1) == "/"
+		or type(rw) == "table" and type(rw[1]) == "string" and type(rw[2]) == "string") then
+		error(where .. ": rewrite must be a path, a function, { pattern, replacement } or false", 0)
+	end
 	local ok, fn = pcall(action, r, env)
 	if not ok then
 		error(("%s: %s"):format(where, tostring(fn)), 0)
@@ -303,6 +327,8 @@ local function route(r, env, where, pattern)
 		strip = strip and strip:gsub("/+$", ""),
 		log = r.log,
 		before = r.before,
+		rewrite = rw,
+		where = where,
 	}
 end
 
@@ -359,6 +385,20 @@ local function apply(h, t)
 	end
 end
 
+-- Gives the new path of a request, or nil to keep it. rest is the path
+-- after the strip prefix, or nil when no strip applies.
+local function rewritten(rw, req, path, rest)
+	if type(rw) == "function" then
+		return rw(req)
+	elseif type(rw) == "table" then
+		local p, n = path:gsub(rw[1], rw[2], 1)
+		return n > 0 and p or nil
+	elseif rest and rest ~= "" then
+		return rw:gsub("/+$", "") .. rest
+	end
+	return rw
+end
+
 -- Runs the route of one request in a compiled site.
 local function serve(cs, req, res)
 	local path = req.path or "/"
@@ -369,8 +409,11 @@ local function serve(cs, req, res)
 			chain[#chain + 1] = p.r
 		end
 	end
-	local resp, befores, fn, strip = {}, {}, nil, nil
+	local resp, befores, fn, strip, rw, rwhere = {}, {}, nil, nil, nil, nil
 	for _, r in ipairs(chain) do
+		if r.rewrite ~= nil then
+			rw, rwhere = r.rewrite, r.where
+		end
 		if r.before == false then
 			befores = {}
 		elseif r.before then
@@ -414,12 +457,27 @@ local function serve(cs, req, res)
 	if not fn then
 		return res:send(404, "not found\n", TEXT)
 	end
-	if strip and strip ~= "" and path:sub(1, #strip) == strip then
-		req.route_path = path:sub(#strip + 1)
-		if req.route_path:sub(1, 1) ~= "/" then
-			req.route_path = "/" .. req.route_path
+	local rest, base = nil, req.base
+	if strip and path:sub(1, #strip) == strip then
+		rest = path:sub(#strip + 1)
+		if rest ~= "" and rest:sub(1, 1) ~= "/" then
+			rest = "/" .. rest
 		end
-		req.base = (req.base or "") .. strip
+		if strip ~= "" then
+			req.route_path = rest == "" and "/" or rest
+			req.base = (req.base or "") .. strip
+		end
+	end
+	local np = rw and rewritten(rw, req, path, rest)
+	if np then
+		if type(np) ~= "string" or np:sub(1, 1) ~= "/" then
+			error(("%s: rewrite gave %s, not a path"):format(rwhere, tostring(np)), 0)
+		end
+		req.original_target = req.original_target or req.target
+		req.original_path = req.original_path or req.path
+		req.path, req.route_path = np, np
+		req.target = req.query and np .. "?" .. req.query or np
+		req.base = base
 	end
 	return fn(req, res)
 end

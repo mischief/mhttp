@@ -34,7 +34,8 @@ local function cfg(trust)
 			{ host = { "app.test", "*.app.test" }, proxy = "http://up.test:8080",
 				request_headers = { ["X-Drop"] = false, ["X-Added"] = "1" },
 				headers = { ["Strict-Transport-Security"] = "max-age=60" },
-				["/api/*"] = { proxy = { url = "http://up.test:8081/base/", idle = 5 }, strip = true },
+				["/api/*"] = { proxy = { url = "http://up.test:8081", idle = 5 }, strip = true,
+					rewrite = "/base" },
 				["/ws"] = { proxy = "unix:/nonexistent/up.sock" },
 				-- A before that refuses on a field and sets one from the request.
 				["/auth/*"] = { request_headers = { ["X-User"] = false }, before = function(req)

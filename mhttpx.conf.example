@@ -70,6 +70,10 @@ return {
 			["/api/*"] = { proxy = app },
 			["/cgi-bin/*"] = { cgi = "/var/www/cgi-bin", strip = true },
 			["/old"] = { redirect = "https://{host}/new" },
+			-- rewrite sets the path the action sees; the query stays.
+			-- With strip, /movies/a.mkv goes to /media/video/a.mkv.
+			["/movies/*"] = { proxy = app, strip = true, rewrite = "/media/video" },
+			["/trailer.mkv"] = { proxy = app, rewrite = "/media/video/t1.mkv" },
 			["/health"] = { status = 200, body = "ok\n", log = false },
 			-- before runs before the action. nil lets the request
 			-- through; a status, body and headers answer it. It may

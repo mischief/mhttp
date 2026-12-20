@@ -179,6 +179,7 @@ return {
 				end
 			end },
 			["/open/*"] = { before = false, status = 200, body = "open" },
+			["/movies/*"] = { proxy = up, before = false, strip = true, rewrite = "/media/video" },
 		},
 	},
 }
@@ -284,6 +285,8 @@ tap.try("mhttpx", function()
 	tap.is(cget("/api/q", { { "Cookie", "ok=1" }, { "X-Block", "1" } }).status, 418,
 		"site befores run first")
 	tap.is(cget("/open/q", { { "X-Block", "1" } }).body, "open", "before = false drops them")
+	res = cget("/movies/a.mkv?t=1", {})
+	tap.ok(res.body:find("^GET /media/video/a%.mkv%?t=1 "), "the upstream gets the rewrite")
 	-- Rotation: the next line goes to a new file.
 	assert(os.rename(dir .. "/access.log", dir .. "/access.log.0"))
 	bad([[return { listen = { http = "127.0.0.1:1" }, sites = { { host = "a", handler = "no.such.mod" } } }]],
@@ -365,6 +368,7 @@ tap.try("mhttpx", function()
 	tap.ok(newer:find("note.test", 1, true) == nil and #newer > 0, "a new file after rotation")
 	local logtext = slurp("access.log.0") .. newer
 	tap.ok(logtext:find('"GET /x%?y=1 HTTP/1%.1" 200 %d+ [%d.]+\n'), "access log with bytes")
+	tap.ok(logtext:find('"GET /movies/a%.mkv%?t=1 HTTP/1%.1" 200'), "access log has the original target")
 	tap.ok(not logtext:find("/quiet/", 1, true), "log = false on a path")
 	tap.ok(logtext:find("\nFN logfn.test 200\n", 1, true), "a log function")
 	tap.ok(logtext:find(" 203.0.113.9 both.test ", 1, true), "trust_forwarded on a unix socket")

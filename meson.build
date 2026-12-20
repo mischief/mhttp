@@ -29,7 +29,7 @@ src = meson.current_source_dir()
 fuzz_targets = ['parse', 'server', 'static', 'client', 'values', 'mhttpx', 'cgi', 'buf', 'tls']
 
 foreach t : ['request', 'response', 'smuggle', 'wire', 'split', 'coro', 'url', 'router', 'errors', 'closed', 'linger', 'fields', 'io_posix', 'io_luv',
-            'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx',
+            'http', 'event', 'poll', 'tls', 'buf', 'static', 'proxy', 'cgi', 'metrics', 'pool', 'mhttpx', 'rules',
             'rockspec']
   test(t, lua, args : [files('test' / t + '.lua')],
        protocol : 'tap', workdir : src, timeout : 120,
